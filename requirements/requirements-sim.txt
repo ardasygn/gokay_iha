@@ -1,0 +1,7 @@
+# ==============================================================================
+# GÖKAY İHA TAKIMI - Simülasyon ve İleri Analiz Gereksinimleri
+# Gazebo Harmonic + ArduPilot SITL + MediaMTX RTSP + Pandasql
+# ==============================================================================
+-r requirements.txt
+pandas>=2.0.0
+# pandasql>=0.7.3

@@ -1,0 +1,118 @@
+# ==============================================================================
+# GÖKAY İHA TAKIMI - .gitignore
+# ==============================================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Sanal Ortamlar (Virtual Environments) ---
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# --- Test ve Kapsam (Testing & Coverage) ---
+.pytest_cache/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+
+# --- .NET, C#, WPF ve MAUI ---
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+!storage/logs/.gitkeep
+
+# Visual Studio dosyaları
+.vs/
+*.user
+*.userosscache
+*.suo
+*.userprefs
+*.sln.docstates
+*.DotSettings.user
+
+# Derleme ve Test Çıktıları
+*.dll
+*.exe
+*.pdb
+*.baml
+*.appx
+*.msix
+*.apk
+*.aab
+!apps/aikamera/0_source/ai_engine/upscayl-bin.exe
+!apps/aikamera/0_source/ai_engine/vcomp140.dll
+!apps/aikamera/0_source/ai_engine/vcomp140d.dll
+
+# NuGet paketleri
+*.nupkg
+*.snupkg
+**/packages/*
+!**/packages/build/
+project.lock.json
+project.assets.json
+
+# --- İşletim Sistemi ve IDE Dosyaları ---
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# VS Code & JetBrains
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# --- Yerel ve Güvenlik Konfigürasyonları ---
+.env
+.env.*
+!.env.example
+maps_config.json
+ayarlar.json
+secrets.json
+
+# --- Uçuş ve Simülasyon Veritabanı / Kara Kutu Logları ---
+storage/logs/*.db
+storage/logs/*.db-journal
+storage/logs/*.db-wal
+storage/logs/*.db-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

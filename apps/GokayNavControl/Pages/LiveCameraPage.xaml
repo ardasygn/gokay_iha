@@ -1,0 +1,394 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage
+    x:Class="GokayNavControl.Pages.LiveCameraPage"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    Title="📹 Canlı Görüntü"
+    BackgroundColor="#050810"
+    Shell.NavBarIsVisible="False">
+
+    <ContentPage.Resources>
+        <ResourceDictionary>
+
+            <!--  Video üstü yarı saydam HUD kutusu  -->
+            <Style x:Key="HudBox" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#B0070B14" />
+                <Setter Property="Stroke" Value="#2A3650" />
+                <Setter Property="StrokeThickness" Value="1" />
+                <Setter Property="Padding" Value="10,6" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="12" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="HudCaption" TargetType="Label">
+                <Setter Property="FontSize" Value="9" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="CharacterSpacing" Value="1.2" />
+                <Setter Property="TextColor" Value="#7D8BA3" />
+            </Style>
+
+            <Style x:Key="HudValue" TargetType="Label">
+                <Setter Property="FontSize" Value="17" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="TextColor" Value="#22D3EE" />
+            </Style>
+
+            <Style x:Key="RoundBtn" TargetType="Button">
+                <Setter Property="BackgroundColor" Value="#1B2740" />
+                <Setter Property="TextColor" Value="White" />
+                <Setter Property="CornerRadius" Value="17" />
+                <Setter Property="WidthRequest" Value="34" />
+                <Setter Property="HeightRequest" Value="34" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="FontSize" Value="15" />
+                <Setter Property="MinimumHeightRequest" Value="0" />
+                <Setter Property="MinimumWidthRequest" Value="0" />
+            </Style>
+
+            <!--  Panel içi başlık / kutucuk  -->
+            <Style x:Key="PanelTitle" TargetType="Label">
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="CharacterSpacing" Value="1.2" />
+                <Setter Property="TextColor" Value="#22D3EE" />
+            </Style>
+
+            <Style x:Key="Tile" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#141D2E" />
+                <Setter Property="StrokeThickness" Value="0" />
+                <Setter Property="Padding" Value="10,8" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="12" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+        </ResourceDictionary>
+    </ContentPage.Resources>
+
+    <Grid>
+
+        <!--  1. VİDEO (TAM EKRAN)  -->
+        <WebView
+            x:Name="StreamWebView"
+            BackgroundColor="#050810"
+            HorizontalOptions="Fill"
+            VerticalOptions="Fill" />
+
+        <!--  2. HUD KATMANI (dokunmayı geçirir)  -->
+        <Grid
+            Padding="10,56,10,10"
+            CascadeInputTransparent="True"
+            InputTransparent="True">
+
+            <!--  Nişangah  -->
+            <Ellipse
+                Fill="Transparent"
+                HeightRequest="44"
+                HorizontalOptions="Center"
+                Opacity="0.55"
+                Stroke="#22D3EE"
+                StrokeThickness="1.2"
+                VerticalOptions="Center"
+                WidthRequest="44" />
+            <BoxView
+                Color="#22D3EE"
+                CornerRadius="3"
+                HeightRequest="6"
+                HorizontalOptions="Center"
+                VerticalOptions="Center"
+                WidthRequest="6" />
+
+            <!--  Sol: İrtifa  -->
+            <Border
+                HorizontalOptions="Start"
+                Style="{StaticResource HudBox}"
+                VerticalOptions="Center">
+                <VerticalStackLayout Spacing="1">
+                    <Label Style="{StaticResource HudCaption}" Text="İRTİFA" />
+                    <Label Style="{StaticResource HudValue}" Text="{Binding AltitudeM, StringFormat='{0:F1} m'}" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="11"
+                        Text="{Binding ClimbRateMps, StringFormat='{0:+0.0;-0.0;0.0} m/s'}"
+                        TextColor="#34D399" />
+                </VerticalStackLayout>
+            </Border>
+
+            <!--  Sağ: Hız  -->
+            <Border
+                HorizontalOptions="End"
+                Style="{StaticResource HudBox}"
+                VerticalOptions="Center">
+                <VerticalStackLayout Spacing="1">
+                    <Label
+                        HorizontalTextAlignment="End"
+                        Style="{StaticResource HudCaption}"
+                        Text="YER HIZI" />
+                    <Label
+                        HorizontalTextAlignment="End"
+                        Style="{StaticResource HudValue}"
+                        Text="{Binding GroundSpeedMps, StringFormat='{0:F1} m/s'}" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="11"
+                        HorizontalTextAlignment="End"
+                        Text="{Binding YawDeg, StringFormat='🧭 {0:F0}°'}"
+                        TextColor="#F472B6" />
+                </VerticalStackLayout>
+            </Border>
+
+            <!--  Üst orta: Yapay zeka tespiti  -->
+            <Border
+                HorizontalOptions="Center"
+                Stroke="#FBBF24"
+                Style="{StaticResource HudBox}"
+                VerticalOptions="Start">
+                <HorizontalStackLayout Spacing="6">
+                    <Label FontSize="12" Text="🎯" VerticalOptions="Center" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="11"
+                        Text="{Binding AiDetectionText}"
+                        TextColor="#FBBF24"
+                        VerticalOptions="Center" />
+                </HorizontalStackLayout>
+            </Border>
+
+            <!--  Alt orta: LiDAR  -->
+            <Border
+                HorizontalOptions="Center"
+                Stroke="#34D399"
+                Style="{StaticResource HudBox}"
+                VerticalOptions="End">
+                <HorizontalStackLayout Spacing="6">
+                    <Label FontSize="11" Text="🌲 LiDAR" VerticalOptions="Center" TextColor="#E6EDF7" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="11"
+                        Text="{Binding LidarStatusText}"
+                        TextColor="#34D399"
+                        VerticalOptions="Center" />
+                </HorizontalStackLayout>
+            </Border>
+        </Grid>
+
+        <!--  3. ÜST DURUM ÇUBUĞU  -->
+        <Border
+            Margin="10,8,10,0"
+            Padding="10,5"
+            BackgroundColor="#D00A101C"
+            Stroke="#2A3650"
+            StrokeShape="RoundRectangle 16"
+            StrokeThickness="1"
+            VerticalOptions="Start">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+
+                <HorizontalStackLayout Spacing="12" VerticalOptions="Center">
+                    <BoxView
+                        CornerRadius="5"
+                        HeightRequest="10"
+                        WidthRequest="10"
+                        Color="{Binding ArmStatusColor}"
+                        VerticalOptions="Center" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="13"
+                        Text="{Binding FlightMode}"
+                        TextColor="#22D3EE"
+                        VerticalOptions="Center" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="12"
+                        Text="{Binding BatteryPercent, StringFormat='🔋 %{0}'}"
+                        TextColor="#34D399"
+                        VerticalOptions="Center" />
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="12"
+                        Text="{Binding Satellites, StringFormat='🛰️ {0}'}"
+                        TextColor="#E6EDF7"
+                        VerticalOptions="Center" />
+                </HorizontalStackLayout>
+
+                <HorizontalStackLayout
+                    Grid.Column="1"
+                    Spacing="6"
+                    VerticalOptions="Center">
+                    <Button
+                        BackgroundColor="#4F46E5"
+                        Clicked="BtnToggleGuided_Clicked"
+                        Style="{StaticResource RoundBtn}"
+                        Text="⚡" />
+                    <Button
+                        Clicked="BtnReloadStream_Clicked"
+                        Style="{StaticResource RoundBtn}"
+                        Text="🔄" />
+                    <Button
+                        x:Name="BtnPanel"
+                        Clicked="BtnPanel_Clicked"
+                        Style="{StaticResource RoundBtn}"
+                        Text="☰" />
+                </HorizontalStackLayout>
+            </Grid>
+        </Border>
+
+        <!--  4. YAN PANEL (Menü ile açılır)  -->
+        <Border
+            x:Name="Drawer"
+            Margin="10,58,10,10"
+            Padding="12"
+            BackgroundColor="#F20A101C"
+            HorizontalOptions="End"
+            IsVisible="False"
+            Stroke="#2A3650"
+            StrokeShape="RoundRectangle 18"
+            StrokeThickness="1"
+            VerticalOptions="Fill"
+            WidthRequest="320">
+            <ScrollView>
+                <VerticalStackLayout Spacing="10">
+
+                    <Label Style="{StaticResource PanelTitle}" Text="📹  YAYIN ADRESİ" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <Border
+                            BackgroundColor="#0A101C"
+                            Padding="10,0"
+                            Stroke="#1F2A3F"
+                            StrokeShape="RoundRectangle 10"
+                            StrokeThickness="1">
+                            <Entry
+                                x:Name="TxtStreamUrl"
+                                BackgroundColor="Transparent"
+                                FontSize="12"
+                                HeightRequest="38"
+                                Placeholder="HLS / HTTP yayın URL'si"
+                                PlaceholderColor="#5B6B85"
+                                Text="http://127.0.0.1:8554/live/kamera"
+                                TextColor="#E6EDF7" />
+                        </Border>
+                        <Button
+                            Grid.Column="1"
+                            BackgroundColor="#4F46E5"
+                            Clicked="BtnReloadStream_Clicked"
+                            CornerRadius="10"
+                            FontAttributes="Bold"
+                            FontSize="12"
+                            HeightRequest="38"
+                            Padding="12,0"
+                            Text="Yenile"
+                            TextColor="White" />
+                    </Grid>
+
+                    <Label
+                        Margin="0,4,0,0"
+                        Style="{StaticResource PanelTitle}"
+                        Text="📊  TELEMETRİ" />
+                    <Grid
+                        ColumnDefinitions="*,*"
+                        ColumnSpacing="8"
+                        RowDefinitions="Auto,Auto,Auto,Auto"
+                        RowSpacing="8">
+
+                        <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="UÇUŞ MODU" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding FlightMode}"
+                                    TextColor="#22D3EE" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="0" Grid.Column="1" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="MOTOR GÜCÜ" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="13"
+                                    Text="{Binding ArmStatusText}"
+                                    TextColor="{Binding ArmStatusColor}" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="İRTİFA" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding AltitudeM, StringFormat='{0:F1} m'}"
+                                    TextColor="#34D399" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="YATAY HIZ" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding GroundSpeedMps, StringFormat='{0:F1} m/s'}"
+                                    TextColor="#38BDF8" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="TIRMANMA (VZ)" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding ClimbRateMps, StringFormat='{0:+0.0;-0.0;0.0} m/s'}"
+                                    TextColor="#FBBF24" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="2" Grid.Column="1" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="PUSULA (YAW)" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding YawDeg, StringFormat='{0:F0}°'}"
+                                    TextColor="#F472B6" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="3" Grid.Column="0" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="BATARYA" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding BatteryPercent, StringFormat='%{0}'}"
+                                    TextColor="#34D399" />
+                                <Label
+                                    FontSize="10"
+                                    Text="{Binding BatteryVoltage, StringFormat='{0} V'}"
+                                    TextColor="#7D8BA3" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="3" Grid.Column="1" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="GPS UYDU" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="14"
+                                    Text="{Binding Satellites, StringFormat='{0} adet'}"
+                                    TextColor="#22D3EE" />
+                            </VerticalStackLayout>
+                        </Border>
+                    </Grid>
+                </VerticalStackLayout>
+            </ScrollView>
+        </Border>
+
+    </Grid>
+</ContentPage>

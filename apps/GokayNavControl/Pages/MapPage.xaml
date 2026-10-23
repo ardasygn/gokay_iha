@@ -1,0 +1,299 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage
+    x:Class="GokayNavControl.Pages.MapPage"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    Title="🗺️ Harita"
+    BackgroundColor="#0A0F1D"
+    Shell.NavBarIsVisible="False">
+
+    <ContentPage.Resources>
+        <ResourceDictionary>
+            <Style x:Key="HudCard" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#D90F172A" />
+                <Setter Property="Stroke" Value="#1E293B" />
+                <Setter Property="StrokeThickness" Value="1" />
+                <Setter Property="Padding" Value="10,6" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="12" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="HudLabel" TargetType="Label">
+                <Setter Property="FontSize" Value="9" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="TextColor" Value="#64748B" />
+                <Setter Property="CharacterSpacing" Value="1.0" />
+            </Style>
+
+            <Style x:Key="HudValue" TargetType="Label">
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="TextColor" Value="#00E5FF" />
+            </Style>
+
+            <Style x:Key="ActionBtn" TargetType="Button">
+                <Setter Property="BackgroundColor" Value="#1E293B" />
+                <Setter Property="TextColor" Value="#E2E8F0" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="HeightRequest" Value="32" />
+                <Setter Property="Padding" Value="10,0" />
+                <Setter Property="MinimumHeightRequest" Value="0" />
+                <Setter Property="MinimumWidthRequest" Value="0" />
+            </Style>
+        </ResourceDictionary>
+    </ContentPage.Resources>
+
+    <Grid>
+        <!-- 1. GOOGLE MAPS WEBVIEW KATMANI -->
+        <WebView
+            x:Name="MapWebView"
+            HorizontalOptions="Fill"
+            VerticalOptions="Fill"
+            Navigated="OnMapWebViewNavigated" />
+
+        <!-- 2. ÜST HUD KONTROL ÇUBUĞU -->
+        <Border
+            Style="{StaticResource HudCard}"
+            HorizontalOptions="Fill"
+            VerticalOptions="Start"
+            Margin="10,10,10,0"
+            Padding="10,8">
+            <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" RowSpacing="6">
+
+                <!-- Başlık ve Durum Rozeti -->
+                <HorizontalStackLayout Grid.Row="0" Grid.Column="0" Spacing="8" VerticalOptions="Center">
+                    <Label
+                        Text="🗺️ GÖKAY İHA"
+                        FontSize="13"
+                        FontAttributes="Bold"
+                        TextColor="#00E5FF"
+                        VerticalOptions="Center" />
+
+                    <Border
+                        x:Name="StatusBadgeBorder"
+                        BackgroundColor="#1E293B"
+                        StrokeThickness="0"
+                        Padding="8,2"
+                        StrokeShape="RoundRectangle 8">
+                        <Label
+                            x:Name="LblStatusBadge"
+                            Text="GPS BEKLENİYOR"
+                            FontSize="9"
+                            FontAttributes="Bold"
+                            TextColor="#F59E0B" />
+                    </Border>
+                </HorizontalStackLayout>
+
+                <!-- Sağ Butonlar (Merkezle, Ayarlar) -->
+                <HorizontalStackLayout Grid.Row="0" Grid.Column="2" Spacing="6" VerticalOptions="Center">
+                    <Button
+                        x:Name="BtnRecenter"
+                        Text="🎯 Merkezle"
+                        Style="{StaticResource ActionBtn}"
+                        Clicked="OnBtnRecenterClicked" />
+
+                    <Button
+                        x:Name="BtnSettings"
+                        Text="⚙️"
+                        Style="{StaticResource ActionBtn}"
+                        WidthRequest="32"
+                        Padding="0"
+                        Clicked="OnBtnSettingsClicked" />
+                </HorizontalStackLayout>
+
+                <!-- Alt Satır: Takip Anahtarı ve Harita Katmanları -->
+                <Grid Grid.Row="1" Grid.ColumnSpan="3" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                    <!-- Drone'u Takip Et Toggle -->
+                    <HorizontalStackLayout Spacing="6" VerticalOptions="Center">
+                        <Label
+                            Text="Drone'u Takip Et"
+                            FontSize="11"
+                            FontAttributes="Bold"
+                            TextColor="#CBD5E1"
+                            VerticalOptions="Center" />
+                        <Switch
+                            x:Name="SwitchFollow"
+                            IsToggled="True"
+                            OnColor="#00E5FF"
+                            ThumbColor="#0A0F1D"
+                            Toggled="OnSwitchFollowToggled"
+                            VerticalOptions="Center" />
+                    </HorizontalStackLayout>
+
+                    <!-- Harita Tipi Seçici (Normal, Uydu, Hibrit, Arazi) -->
+                    <HorizontalStackLayout Grid.Column="2" Spacing="4" VerticalOptions="Center">
+                        <Button
+                            x:Name="BtnTypeRoadmap"
+                            Text="Harita"
+                            Style="{StaticResource ActionBtn}"
+                            BackgroundColor="#00E5FF"
+                            TextColor="#0A0F1D"
+                            Clicked="OnMapTypeRoadmapClicked" />
+                        <Button
+                            x:Name="BtnTypeSatellite"
+                            Text="Uydu"
+                            Style="{StaticResource ActionBtn}"
+                            Clicked="OnMapTypeSatelliteClicked" />
+                        <Button
+                            x:Name="BtnTypeHybrid"
+                            Text="Hibrit"
+                            Style="{StaticResource ActionBtn}"
+                            Clicked="OnMapTypeHybridClicked" />
+                        <Button
+                            x:Name="BtnTypeTerrain"
+                            Text="Arazi"
+                            Style="{StaticResource ActionBtn}"
+                            Clicked="OnMapTypeTerrainClicked" />
+                    </HorizontalStackLayout>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- 3. ALT TELEMETRİ VE UÇUŞ İZİ STRİBİ -->
+        <Border
+            Style="{StaticResource HudCard}"
+            HorizontalOptions="Fill"
+            VerticalOptions="End"
+            Margin="10,0,10,12"
+            Padding="10,8">
+            <Grid ColumnDefinitions="*,*,*,*,*,Auto" ColumnSpacing="6" VerticalOptions="Center">
+                <!-- İrtifa -->
+                <VerticalStackLayout Grid.Column="0">
+                    <Label Text="İRTİFA" Style="{StaticResource HudLabel}" />
+                    <Label Text="{Binding AltitudeM, StringFormat='{0:F1} m'}" Style="{StaticResource HudValue}" />
+                </VerticalStackLayout>
+
+                <!-- Yer Hızı -->
+                <VerticalStackLayout Grid.Column="1">
+                    <Label Text="YER HIZI" Style="{StaticResource HudLabel}" />
+                    <Label Text="{Binding GroundSpeedMps, StringFormat='{0:F1} m/s'}" Style="{StaticResource HudValue}" />
+                </VerticalStackLayout>
+
+                <!-- Heading -->
+                <VerticalStackLayout Grid.Column="2">
+                    <Label Text="YÖN (YAW)" Style="{StaticResource HudLabel}" />
+                    <Label Text="{Binding YawDeg, StringFormat='{0:F0}°'}" Style="{StaticResource HudValue}" />
+                </VerticalStackLayout>
+
+                <!-- Batarya -->
+                <VerticalStackLayout Grid.Column="3">
+                    <Label Text="BATARYA" Style="{StaticResource HudLabel}" />
+                    <Label Text="{Binding BatteryPercent, StringFormat='{0}%'}" Style="{StaticResource HudValue}" TextColor="#10B981" />
+                </VerticalStackLayout>
+
+                <!-- Uçuş İzi -->
+                <VerticalStackLayout Grid.Column="4">
+                    <Label Text="UÇUŞ İZİ" Style="{StaticResource HudLabel}" />
+                    <Label x:Name="LblTrackCount" Text="0 / 500" Style="{StaticResource HudValue}" TextColor="#CBD5E1" />
+                </VerticalStackLayout>
+
+                <!-- İzi Temizle Butonu -->
+                <Button
+                    Grid.Column="5"
+                    x:Name="BtnClearTrack"
+                    Text="İzi Temizle"
+                    Style="{StaticResource ActionBtn}"
+                    VerticalOptions="Center"
+                    Clicked="OnBtnClearTrackClicked" />
+            </Grid>
+        </Border>
+
+        <!-- 4. APİ ANAHTARI YAPILANDIRMA MODAL KARTI (Açılır/Kapanır) -->
+        <Grid
+            x:Name="ConfigOverlay"
+            IsVisible="False"
+            BackgroundColor="#CC050810">
+            <Border
+                Style="{StaticResource HudCard}"
+                BackgroundColor="#162032"
+                HorizontalOptions="Center"
+                VerticalOptions="Center"
+                WidthRequest="340"
+                Padding="18"
+                StrokeShape="RoundRectangle 16">
+                <VerticalStackLayout Spacing="12">
+                    <HorizontalStackLayout Spacing="8">
+                        <Label Text="⚙️" FontSize="18" VerticalOptions="Center" />
+                        <Label
+                            Text="Google Maps Yapılandırması"
+                            FontSize="14"
+                            FontAttributes="Bold"
+                            TextColor="#00E5FF"
+                            VerticalOptions="Center" />
+                    </HorizontalStackLayout>
+
+                    <Label
+                        Text="Harita takibi için bir Google Maps JavaScript API anahtarı gereklidir. Anahtarı buradan girebilir veya sisteminizde GOOGLE_MAPS_API_KEY ortam değişkenini tanımlayabilirsiniz."
+                        FontSize="11"
+                        TextColor="#94A3B8"
+                        LineHeight="1.3" />
+
+                    <!-- API Key Girişi -->
+                    <VerticalStackLayout Spacing="4">
+                        <Label Text="Google Maps API Anahtarı:" Style="{StaticResource HudLabel}" />
+                        <Entry
+                            x:Name="EntryApiKey"
+                            Placeholder="AIzaSy..."
+                            BackgroundColor="#0A0F1D"
+                            TextColor="#FFFFFF"
+                            FontSize="12"
+                            HeightRequest="38" />
+                        <Label
+                            x:Name="LblMaskedKey"
+                            Text="Kayıtlı Anahtar: Yok"
+                            FontSize="10"
+                            TextColor="#64748B" />
+                    </VerticalStackLayout>
+
+                    <!-- Map ID Girişi -->
+                    <VerticalStackLayout Spacing="4">
+                        <Label Text="Map ID (Gelişmiş Marker İçin):" Style="{StaticResource HudLabel}" />
+                        <Entry
+                            x:Name="EntryMapId"
+                            Placeholder="DEMO_MAP_ID"
+                            BackgroundColor="#0A0F1D"
+                            TextColor="#FFFFFF"
+                            FontSize="12"
+                            HeightRequest="38" />
+                    </VerticalStackLayout>
+
+                    <!-- Güvenlik Bilgilendirme Notu -->
+                    <Border
+                        BackgroundColor="#0A0F1D"
+                        Stroke="#1E293B"
+                        StrokeShape="RoundRectangle 8"
+                        Padding="8">
+                        <Label
+                            Text="🔒 Güvenlik Notu: İstemci tarafı web haritalarında API anahtarı ağ isteklerinde görünür. Üretimde Google Cloud konsolundan anahtarınızı yalnızca Maps JavaScript API ile sınırlandırın ve kota/bütçe uyarısı belirleyin."
+                            FontSize="10"
+                            TextColor="#F59E0B"
+                            LineHeight="1.25" />
+                    </Border>
+
+                    <!-- Aksiyon Butonları -->
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="10" Margin="0,6,0,0">
+                        <Button
+                            x:Name="BtnCloseConfig"
+                            Text="Kapat"
+                            Style="{StaticResource ActionBtn}"
+                            HeightRequest="38"
+                            Clicked="OnBtnCloseConfigClicked" />
+                        <Button
+                            x:Name="BtnSaveConfig"
+                            Text="Kaydet ve Başlat"
+                            Style="{StaticResource ActionBtn}"
+                            BackgroundColor="#059669"
+                            TextColor="#FFFFFF"
+                            HeightRequest="38"
+                            Clicked="OnBtnSaveConfigClicked" />
+                    </Grid>
+                </VerticalStackLayout>
+            </Border>
+        </Grid>
+    </Grid>
+</ContentPage>

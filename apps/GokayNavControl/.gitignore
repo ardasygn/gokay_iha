@@ -1,0 +1,17 @@
+# .NET MAUI & Visual Studio .gitignore
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.userosscache
+*.suo
+*.userprefs
+*.sln.docstates
+*.apk
+*.aab
+*.msix
+.DS_Store
+Thumbs.db
+maps_config.json
+ayarlar.json
+.env

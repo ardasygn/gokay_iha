@@ -1,0 +1,438 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage
+    x:Class="GokayNavControl.Pages.DroneRemotePage"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    Title="🎮 Kumanda"
+    BackgroundColor="#070B14"
+    Shell.NavBarIsVisible="False">
+
+    <ContentPage.Resources>
+        <ResourceDictionary>
+
+            <!--  Kart  -->
+            <Style x:Key="Card" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#0F1624" />
+                <Setter Property="Stroke" Value="#1F2A3F" />
+                <Setter Property="StrokeThickness" Value="1" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="16" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!--  Üst çubuk bilgi hapı  -->
+            <Style x:Key="Chip" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#141D2E" />
+                <Setter Property="StrokeThickness" Value="0" />
+                <Setter Property="Padding" Value="9,3" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="10" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="ChipText" TargetType="Label">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="VerticalOptions" Value="Center" />
+            </Style>
+
+            <Style x:Key="PadTitle" TargetType="Label">
+                <Setter Property="FontSize" Value="10" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="CharacterSpacing" Value="1.5" />
+                <Setter Property="TextColor" Value="#5B6B85" />
+                <Setter Property="HorizontalTextAlignment" Value="Center" />
+            </Style>
+
+            <!--  Yön tuşu: basılınca yanar  -->
+            <Style x:Key="PadBtn" TargetType="Button">
+                <Setter Property="BackgroundColor" Value="#17223A" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="MinimumHeightRequest" Value="0" />
+                <Setter Property="MinimumWidthRequest" Value="0" />
+                <Setter Property="VisualStateManager.VisualStateGroups">
+                    <VisualStateGroupList>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal" />
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters>
+                                    <Setter Property="BackgroundColor" Value="#0E7490" />
+                                    <Setter Property="Scale" Value="0.95" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled" />
+                        </VisualStateGroup>
+                    </VisualStateGroupList>
+                </Setter>
+            </Style>
+
+            <!--  Operasyon butonu  -->
+            <Style x:Key="ActionBtn" TargetType="Button">
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="TextColor" Value="White" />
+                <Setter Property="Padding" Value="4,0" />
+                <Setter Property="MinimumHeightRequest" Value="0" />
+                <Setter Property="MinimumWidthRequest" Value="0" />
+                <Setter Property="VisualStateManager.VisualStateGroups">
+                    <VisualStateGroupList>
+                        <VisualStateGroup x:Name="CommonStates">
+                            <VisualState x:Name="Normal" />
+                            <VisualState x:Name="Pressed">
+                                <VisualState.Setters>
+                                    <Setter Property="Opacity" Value="0.75" />
+                                    <Setter Property="Scale" Value="0.97" />
+                                </VisualState.Setters>
+                            </VisualState>
+                            <VisualState x:Name="Disabled" />
+                        </VisualStateGroup>
+                    </VisualStateGroupList>
+                </Setter>
+            </Style>
+
+        </ResourceDictionary>
+    </ContentPage.Resources>
+
+    <Grid>
+
+        <!--  ============ ANA YERLEŞİM (YATAY) ============  -->
+        <Grid
+            Padding="10,6,10,8"
+            RowDefinitions="Auto,*"
+            RowSpacing="8">
+
+            <!--  ÜST DURUM ÇUBUĞU  -->
+            <Border Style="{StaticResource Card}" Padding="12,6">
+                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+
+                    <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                        <BoxView
+                            CornerRadius="5"
+                            HeightRequest="10"
+                            WidthRequest="10"
+                            Color="{Binding ConnectionBadgeColor}"
+                            VerticalOptions="Center" />
+                        <Label
+                            FontAttributes="Bold"
+                            FontSize="13"
+                            Text="{Binding ConnectionStatus}"
+                            TextColor="#E6EDF7"
+                            VerticalOptions="Center" />
+                    </HorizontalStackLayout>
+
+                    <HorizontalStackLayout
+                        Grid.Column="1"
+                        HorizontalOptions="Center"
+                        Spacing="8"
+                        VerticalOptions="Center">
+                        <Border Style="{StaticResource Chip}">
+                            <Label
+                                Style="{StaticResource ChipText}"
+                                Text="{Binding BatteryPercent, StringFormat='🔋 %{0}'}"
+                                TextColor="#34D399" />
+                        </Border>
+                        <Border Style="{StaticResource Chip}">
+                            <Label
+                                Style="{StaticResource ChipText}"
+                                Text="{Binding Satellites, StringFormat='🛰️ {0}'}"
+                                TextColor="#22D3EE" />
+                        </Border>
+                        <Border Style="{StaticResource Chip}">
+                            <Label
+                                Style="{StaticResource ChipText}"
+                                Text="{Binding AltitudeM, StringFormat='⬆ {0:F1} m'}"
+                                TextColor="#E6EDF7" />
+                        </Border>
+                        <Border Style="{StaticResource Chip}">
+                            <Label
+                                Style="{StaticResource ChipText}"
+                                Text="{Binding GroundSpeedMps, StringFormat='➡ {0:F1} m/s'}"
+                                TextColor="#E6EDF7" />
+                        </Border>
+                    </HorizontalStackLayout>
+
+                    <Border
+                        Grid.Column="2"
+                        Padding="12,4"
+                        BackgroundColor="#0B2530"
+                        Stroke="#22D3EE"
+                        StrokeShape="RoundRectangle 10"
+                        StrokeThickness="1"
+                        VerticalOptions="Center">
+                        <Label
+                            FontAttributes="Bold"
+                            FontSize="12"
+                            Text="{Binding FlightMode}"
+                            TextColor="#22D3EE" />
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!--  KUMANDA GÖVDESİ: SOL PAD | ORTA PANEL | SAĞ PAD  -->
+            <Grid
+                Grid.Row="1"
+                ColumnDefinitions="*,1.35*,*"
+                ColumnSpacing="10">
+
+                <!--  1. SOL PAD: GAZ & YAW  -->
+                <Border Grid.Column="0" Style="{StaticResource Card}" Padding="8">
+                    <Grid RowDefinitions="Auto,*" RowSpacing="6">
+                        <Label Style="{StaticResource PadTitle}" Text="GAZ  ·  DÖNÜŞ" />
+
+                        <Grid
+                            Grid.Row="1"
+                            ColumnDefinitions="*,*,*"
+                            ColumnSpacing="6"
+                            RowDefinitions="*,*,*"
+                            RowSpacing="6">
+
+                            <Button
+                                x:Name="BtnThrottleUp"
+                                Grid.Row="0"
+                                Grid.Column="1"
+                                Pressed="OnThrottleUpPressed"
+                                Released="OnThrottleUpReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="▲&#10;YÜKSEL"
+                                TextColor="#22D3EE" />
+
+                            <Button
+                                x:Name="BtnYawLeft"
+                                Grid.Row="1"
+                                Grid.Column="0"
+                                Pressed="OnYawLeftPressed"
+                                Released="OnYawLeftReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="◀&#10;SOLA"
+                                TextColor="#38BDF8" />
+
+                            <Button
+                                x:Name="BtnHover"
+                                Grid.Row="1"
+                                Grid.Column="1"
+                                BackgroundColor="#0F3D3A"
+                                Clicked="OnHoverClicked"
+                                Style="{StaticResource ActionBtn}"
+                                FontSize="10"
+                                Text="🛡️&#10;SABİT" />
+
+                            <Button
+                                x:Name="BtnYawRight"
+                                Grid.Row="1"
+                                Grid.Column="2"
+                                Pressed="OnYawRightPressed"
+                                Released="OnYawRightReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="▶&#10;SAĞA"
+                                TextColor="#38BDF8" />
+
+                            <Button
+                                x:Name="BtnThrottleDown"
+                                Grid.Row="2"
+                                Grid.Column="1"
+                                Pressed="OnThrottleDownPressed"
+                                Released="OnThrottleDownReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="▼&#10;ALÇAL"
+                                TextColor="#22D3EE" />
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!--  2. ORTA PANEL: GAZ SLIDER + OPERASYONLAR  -->
+                <Grid
+                    Grid.Column="1"
+                    RowDefinitions="Auto,1.2*,*,*"
+                    RowSpacing="8">
+
+                    <!--  Gaz seviyesi  -->
+                    <Border Style="{StaticResource Card}" Padding="12,2">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                            <Label
+                                FontAttributes="Bold"
+                                FontSize="11"
+                                Text="GAZ"
+                                TextColor="#5B6B85"
+                                VerticalOptions="Center" />
+                            <Slider
+                                x:Name="SliderThrottle"
+                                Grid.Column="1"
+                                Maximum="1000"
+                                MaximumTrackColor="#26324A"
+                                Minimum="0"
+                                MinimumTrackColor="#22D3EE"
+                                ThumbColor="#22D3EE"
+                                ValueChanged="OnSliderThrottleValueChanged"
+                                Value="500" />
+                            <Label
+                                x:Name="LblThrottleValue"
+                                Grid.Column="2"
+                                FontAttributes="Bold"
+                                FontSize="15"
+                                HorizontalTextAlignment="End"
+                                Text="%50"
+                                TextColor="#22D3EE"
+                                VerticalOptions="Center"
+                                WidthRequest="46" />
+                        </Grid>
+                    </Border>
+
+                    <!--  ARM / DISARM  -->
+                    <Button
+                        x:Name="BtnArmDisarm"
+                        Grid.Row="1"
+                        BackgroundColor="#059669"
+                        Clicked="BtnArmDisarm_Clicked"
+                        FontSize="14"
+                        Style="{StaticResource ActionBtn}"
+                        Text="⚡ ARM  ·  MOTORLARI AÇ" />
+
+                    <!--  Kalkış / İniş / Eve Dönüş  -->
+                    <Grid
+                        Grid.Row="2"
+                        ColumnDefinitions="*,*,*"
+                        ColumnSpacing="8">
+                        <Button
+                            Grid.Column="0"
+                            BackgroundColor="#4F46E5"
+                            Clicked="BtnTakeoff_Clicked"
+                            Style="{StaticResource ActionBtn}"
+                            Text="🛫&#10;KALKIŞ 10m" />
+                        <Button
+                            Grid.Column="1"
+                            BackgroundColor="#334155"
+                            Clicked="BtnLand_Clicked"
+                            Style="{StaticResource ActionBtn}"
+                            Text="🛬&#10;İNİŞ" />
+                        <Button
+                            Grid.Column="2"
+                            BackgroundColor="#0284C7"
+                            Clicked="BtnRtl_Clicked"
+                            Style="{StaticResource ActionBtn}"
+                            Text="🏠&#10;EVE DÖN" />
+                    </Grid>
+
+                    <!--  Mod değiştir / Acil durdur  -->
+                    <Grid
+                        Grid.Row="3"
+                        ColumnDefinitions="*,*"
+                        ColumnSpacing="8">
+                        <Button
+                            Grid.Column="0"
+                            BackgroundColor="#B45309"
+                            Clicked="BtnToggleMode_Clicked"
+                            Style="{StaticResource ActionBtn}"
+                            Text="🔄 MOD DEĞİŞTİR" />
+                        <Button
+                            Grid.Column="1"
+                            BackgroundColor="#E11D48"
+                            Clicked="BtnEmergencyStop_Clicked"
+                            Style="{StaticResource ActionBtn}"
+                            Text="🛑 ACİL KES" />
+                    </Grid>
+                </Grid>
+
+                <!--  3. SAĞ PAD: PITCH & ROLL  -->
+                <Border Grid.Column="2" Style="{StaticResource Card}" Padding="8">
+                    <Grid RowDefinitions="Auto,*" RowSpacing="6">
+                        <Label Style="{StaticResource PadTitle}" Text="YÖN  ·  YATIŞ" />
+
+                        <Grid
+                            Grid.Row="1"
+                            ColumnDefinitions="*,*,*"
+                            ColumnSpacing="6"
+                            RowDefinitions="*,*,*"
+                            RowSpacing="6">
+
+                            <Button
+                                x:Name="BtnPitchFwd"
+                                Grid.Row="0"
+                                Grid.Column="1"
+                                Pressed="OnPitchFwdPressed"
+                                Released="OnPitchFwdReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="▲&#10;İLERİ"
+                                TextColor="#34D399" />
+
+                            <Button
+                                x:Name="BtnRollLeft"
+                                Grid.Row="1"
+                                Grid.Column="0"
+                                Pressed="OnRollLeftPressed"
+                                Released="OnRollLeftReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="◀&#10;SOL"
+                                TextColor="#FBBF24" />
+
+                            <Button
+                                x:Name="BtnNeutral"
+                                Grid.Row="1"
+                                Grid.Column="1"
+                                BackgroundColor="#2A3347"
+                                Clicked="OnNeutralClicked"
+                                FontSize="10"
+                                Style="{StaticResource ActionBtn}"
+                                Text="🎯&#10;NÖTR" />
+
+                            <Button
+                                x:Name="BtnRollRight"
+                                Grid.Row="1"
+                                Grid.Column="2"
+                                Pressed="OnRollRightPressed"
+                                Released="OnRollRightReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="▶&#10;SAĞ"
+                                TextColor="#FBBF24" />
+
+                            <Button
+                                x:Name="BtnPitchBack"
+                                Grid.Row="2"
+                                Grid.Column="1"
+                                Pressed="OnPitchBackPressed"
+                                Released="OnPitchBackReleased"
+                                Style="{StaticResource PadBtn}"
+                                Text="▼&#10;GERİ"
+                                TextColor="#34D399" />
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!--  DİKEY DURUMDA GÖSTERİLEN YÖNLENDİRME  -->
+        <Grid
+            x:Name="RotateHint"
+            BackgroundColor="#F2070B14"
+            IsVisible="False">
+            <VerticalStackLayout
+                HorizontalOptions="Center"
+                Spacing="10"
+                VerticalOptions="Center">
+                <Label
+                    FontSize="52"
+                    HorizontalTextAlignment="Center"
+                    Text="📱" />
+                <Label
+                    FontAttributes="Bold"
+                    FontSize="16"
+                    HorizontalTextAlignment="Center"
+                    Text="Kumanda için telefonu yatay çevirin"
+                    TextColor="#E6EDF7" />
+                <Label
+                    FontSize="12"
+                    HorizontalTextAlignment="Center"
+                    Text="Pad'ler iki başparmak için yatay ekrana göre tasarlandı."
+                    TextColor="#5B6B85" />
+            </VerticalStackLayout>
+        </Grid>
+
+    </Grid>
+</ContentPage>

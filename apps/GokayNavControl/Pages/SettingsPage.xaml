@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage
+    x:Class="GokayNavControl.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    Title="⚙️ Bağlantı"
+    BackgroundColor="#070B14">
+
+    <ContentPage.Resources>
+        <ResourceDictionary>
+
+            <Style x:Key="Card" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#0F1624" />
+                <Setter Property="Stroke" Value="#1F2A3F" />
+                <Setter Property="StrokeThickness" Value="1" />
+                <Setter Property="Padding" Value="14" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="18" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="CardTitle" TargetType="Label">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="FontAttributes" Value="Bold" />
+                <Setter Property="CharacterSpacing" Value="1.2" />
+                <Setter Property="TextColor" Value="#22D3EE" />
+            </Style>
+
+            <Style x:Key="FieldLabel" TargetType="Label">
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="TextColor" Value="#7D8BA3" />
+            </Style>
+
+            <!--  Yuvarlak giriş kutusu  -->
+            <Style x:Key="Field" TargetType="Border">
+                <Setter Property="BackgroundColor" Value="#0A101C" />
+                <Setter Property="Stroke" Value="#1F2A3F" />
+                <Setter Property="StrokeThickness" Value="1" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="StrokeShape">
+                    <Setter.Value>
+                        <RoundRectangle CornerRadius="12" />
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="FieldEntry" TargetType="Entry">
+                <Setter Property="BackgroundColor" Value="Transparent" />
+                <Setter Property="TextColor" Value="#E6EDF7" />
+                <Setter Property="PlaceholderColor" Value="#5B6B85" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="HeightRequest" Value="42" />
+            </Style>
+
+            <Style x:Key="ChipBtn" TargetType="Button">
+                <Setter Property="BackgroundColor" Value="#141D2E" />
+                <Setter Property="TextColor" Value="#A5B4CC" />
+                <Setter Property="BorderColor" Value="#1F2A3F" />
+                <Setter Property="BorderWidth" Value="1" />
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="HeightRequest" Value="34" />
+                <Setter Property="Padding" Value="12,0" />
+                <Setter Property="Margin" Value="0,0,8,8" />
+                <Setter Property="MinimumHeightRequest" Value="0" />
+            </Style>
+
+        </ResourceDictionary>
+    </ContentPage.Resources>
+
+    <ScrollView>
+        <!--  Dikeyde tek sütun, yatayda iki sütun (kod-behind OnSizeAllocated)  -->
+        <Grid
+            x:Name="MainGrid"
+            Padding="14,10"
+            ColumnDefinitions="*"
+            ColumnSpacing="12"
+            RowDefinitions="Auto,Auto"
+            RowSpacing="12">
+
+            <!--  SOL / ÜST KOLON  -->
+            <VerticalStackLayout
+                x:Name="LeftStack"
+                Grid.Row="0"
+                Grid.Column="0"
+                Spacing="12">
+
+                <!--  DURUM ŞERİDİ  -->
+                <Border Style="{StaticResource Card}" Padding="14,10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                        <BoxView
+                            CornerRadius="6"
+                            HeightRequest="12"
+                            WidthRequest="12"
+                            Color="{Binding ConnectionBadgeColor}"
+                            VerticalOptions="Center" />
+                        <Label
+                            Grid.Column="1"
+                            FontAttributes="Bold"
+                            FontSize="14"
+                            Text="{Binding ConnectionStatus}"
+                            TextColor="#E6EDF7"
+                            VerticalOptions="Center" />
+                        <Border
+                            Grid.Column="2"
+                            Padding="10,3"
+                            BackgroundColor="#0B2530"
+                            StrokeThickness="0"
+                            StrokeShape="RoundRectangle 10"
+                            VerticalOptions="Center">
+                            <Label
+                                FontAttributes="Bold"
+                                FontSize="11"
+                                Text="{Binding FlightMode}"
+                                TextColor="#22D3EE" />
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!--  BAĞLANTI KARTI  -->
+                <Border Style="{StaticResource Card}">
+                    <VerticalStackLayout Spacing="12">
+                        <Label Style="{StaticResource CardTitle}" Text="📡  DRONE OTOPİLOT / UDP BAĞLANTISI" />
+
+                        <Grid ColumnDefinitions="*,110" ColumnSpacing="10">
+                            <VerticalStackLayout Spacing="4">
+                                <Label Style="{StaticResource FieldLabel}" Text="Sunucu / Drone IP adresi" />
+                                <Border Style="{StaticResource Field}">
+                                    <Entry
+                                        x:Name="TxtHost"
+                                        Placeholder="127.0.0.1 veya dronekontrol.ardas.online"
+                                        Style="{StaticResource FieldEntry}"
+                                        Text="127.0.0.1" />
+                                </Border>
+                            </VerticalStackLayout>
+
+                            <VerticalStackLayout Grid.Column="1" Spacing="4">
+                                <Label Style="{StaticResource FieldLabel}" Text="Port" />
+                                <Border Style="{StaticResource Field}">
+                                    <Entry
+                                        x:Name="TxtPort"
+                                        Keyboard="Numeric"
+                                        Style="{StaticResource FieldEntry}"
+                                        Text="14550" />
+                                </Border>
+                            </VerticalStackLayout>
+                        </Grid>
+
+                        <!--  Hızlı seçim  -->
+                        <VerticalStackLayout Spacing="2">
+                            <Label Style="{StaticResource FieldLabel}" Text="Hızlı seçim" />
+                            <FlexLayout Margin="0,4,0,0" Wrap="Wrap">
+                                <Button
+                                    Clicked="OnSelectVds"
+                                    Style="{StaticResource ChipBtn}"
+                                    Text="☁️ VDS · Bulut" />
+                                <Button
+                                    Clicked="OnSelectWifi"
+                                    Style="{StaticResource ChipBtn}"
+                                    Text="🏠 Wi-Fi · 192.168.1.221" />
+                                <Button
+                                    Clicked="OnSelectLocalhost"
+                                    Style="{StaticResource ChipBtn}"
+                                    Text="💻 Localhost" />
+                            </FlexLayout>
+                        </VerticalStackLayout>
+
+                        <Button
+                            x:Name="BtnConnectToggle"
+                            BackgroundColor="#059669"
+                            Clicked="BtnConnectToggle_Clicked"
+                            CornerRadius="14"
+                            FontAttributes="Bold"
+                            FontSize="14"
+                            HeightRequest="46"
+                            Text="📡 BAĞLANTIYI BAŞLAT"
+                            TextColor="White" />
+                    </VerticalStackLayout>
+                </Border>
+
+                <!--  VİDEO KARTI  -->
+                <Border Style="{StaticResource Card}">
+                    <VerticalStackLayout Spacing="12">
+                        <Label Style="{StaticResource CardTitle}" Text="📹  AI KAMERA VİDEO AKIŞI" />
+
+                        <VerticalStackLayout Spacing="4">
+                            <Label Style="{StaticResource FieldLabel}" Text="MediaMTX HLS / HTTP akış adresi" />
+                            <Border Style="{StaticResource Field}">
+                                <Entry
+                                    x:Name="TxtVideoUrl"
+                                    FontSize="12"
+                                    Style="{StaticResource FieldEntry}"
+                                    Text="http://127.0.0.1:8554/live/kamera" />
+                            </Border>
+                        </VerticalStackLayout>
+
+                        <Button
+                            BackgroundColor="#4F46E5"
+                            Clicked="BtnSaveVideoUrl_Clicked"
+                            CornerRadius="14"
+                            FontAttributes="Bold"
+                            FontSize="13"
+                            HeightRequest="42"
+                            Text="💾 Video Adresini Kaydet"
+                            TextColor="White" />
+                    </VerticalStackLayout>
+                </Border>
+            </VerticalStackLayout>
+
+            <!--  SAĞ / ALT KOLON: KONSOL  -->
+            <Border
+                x:Name="ConsoleCard"
+                Grid.Row="1"
+                Grid.Column="0"
+                Style="{StaticResource Card}">
+                <Grid RowDefinitions="Auto,*" RowSpacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <Label
+                            Style="{StaticResource CardTitle}"
+                            Text="📋  TELEMETRİ &amp; KOMUT KONSOLU"
+                            VerticalOptions="Center" />
+                        <Button
+                            Grid.Column="1"
+                            BackgroundColor="#141D2E"
+                            Clicked="BtnClearLogs_Clicked"
+                            CornerRadius="10"
+                            FontSize="11"
+                            HeightRequest="30"
+                            MinimumHeightRequest="0"
+                            Padding="12,0"
+                            Text="🗑 Temizle"
+                            TextColor="#A5B4CC" />
+                    </Grid>
+
+                    <Border
+                        x:Name="LogBorder"
+                        Grid.Row="1"
+                        Padding="10"
+                        BackgroundColor="#04070D"
+                        HeightRequest="180"
+                        Stroke="#1F2A3F"
+                        StrokeShape="RoundRectangle 12"
+                        StrokeThickness="1">
+                        <ScrollView x:Name="LogScrollView">
+                            <Label
+                                x:Name="LblConsoleOutput"
+                                FontFamily="Consolas, monospace"
+                                FontSize="10.5"
+                                LineBreakMode="WordWrap"
+                                Text="[SİSTEM] GokayNavControl Yer Kontrol İstasyonu hazır..."
+                                TextColor="#4ADE80" />
+                        </ScrollView>
+                    </Border>
+                </Grid>
+            </Border>
+
+        </Grid>
+    </ScrollView>
+
+</ContentPage>
