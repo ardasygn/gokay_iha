@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Shell
+    x:Class="GokayNavControl.AppShell"
+    xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+    xmlns:pages="clr-namespace:GokayNavControl.Pages"
+    Title="GÖKAY İHA Navigasyon Kontrol İstasyonu"
+    BackgroundColor="#0A0F1D"
+    FlyoutBehavior="Disabled"
+    Shell.BackgroundColor="#0F172A"
+    Shell.ForegroundColor="#00E5FF"
+    Shell.TitleColor="#00E5FF"
+    Shell.TabBarBackgroundColor="#0F172A"
+    Shell.TabBarForegroundColor="#00E5FF"
+    Shell.TabBarTitleColor="#00E5FF"
+    Shell.TabBarUnselectedColor="#64748B">
+
+    <TabBar>
+        <!-- 1. KISIM: CANLI GÖRÜNTÜ VE TELEMETRİ İZLEME -->
+        <Tab Title="📹 Canlı Görüntü" Route="LiveCameraPage">
+            <ShellContent ContentTemplate="{DataTemplate pages:LiveCameraPage}" />
+        </Tab>
+
+        <!-- 2. KISIM: CANLI GOOGLE MAPS VE DRONE TAKİBİ -->
+        <Tab Title="🗺️ Harita" Route="MapPage">
+            <ShellContent ContentTemplate="{DataTemplate pages:MapPage}" />
+        </Tab>
+
+        <!-- 3. KISIM: KONTROL ETME KUMANDASI (FLIGHT CONTROLLER) -->
+        <Tab Title="🎮 Kumanda" Route="DroneRemotePage">
+            <ShellContent ContentTemplate="{DataTemplate pages:DroneRemotePage}" />
+        </Tab>
+
+        <!-- 4. KISIM: BAĞLANTI & SİSTEM AYARLARI -->
+        <Tab Title="⚙️ Bağlantı" Route="SettingsPage">
+            <ShellContent ContentTemplate="{DataTemplate pages:SettingsPage}" />
+        </Tab>
+    </TabBar>
+
+</Shell>

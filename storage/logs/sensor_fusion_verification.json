@@ -1,0 +1,118 @@
+{
+  "fusion": {
+    "trace_path": "C:\\Users\\Arda\\Desktop\\gökay\\tests\\fixtures\\gazebo_sitl_fusion_trace.jsonl",
+    "total_trace_frames": 200,
+    "clock_drift_ppm": 150.0,
+    "clock_alignment_offsets_ms": {
+      "gps": -110.0,
+      "radar": 85.0,
+      "motors": -65.0,
+      "lidar": 140.0
+    },
+    "calibration_biases": {
+      "radar_range_bias_m": 0.35,
+      "imu_roll_bias_deg": 2.2,
+      "imu_pitch_bias_deg": -1.8,
+      "camera_u_bias_px": 14.0,
+      "camera_v_bias_px": -11.0
+    },
+    "injected_drops": {
+      "gps": 6,
+      "radar": 8,
+      "lidar": 27,
+      "skew_spikes": 8
+    },
+    "unaligned_synced_bundles": 0,
+    "synchronizer_stats": {
+      "synced_bundles_published": 178,
+      "dropped_due_to_time_skew": 22,
+      "partial_bundles_without_lidar": 26,
+      "per_sensor_rx_counts": {
+        "camera": 200,
+        "gps": 194,
+        "radar": 192,
+        "motors": 400,
+        "lidar": 173
+      },
+      "skew_avg_ms": 12.122,
+      "skew_p95_ms": 19.165,
+      "skew_max_ms": 22.681,
+      "centroid_reference_xyz_m": [
+        0.054,
+        0.0,
+        -0.008
+      ]
+    },
+    "accuracy_metrics": {
+      "altitude_agl_m": {
+        "raw_rmse": 0.4491,
+        "fused_rmse": 0.0113,
+        "reduction_pct": 97.48,
+        "samples": 178
+      },
+      "gps_ned_3d_m": {
+        "raw_rmse": 0.1725,
+        "fused_rmse": 0.007,
+        "reduction_pct": 95.91,
+        "samples": 178
+      },
+      "camera_target_xy_m": {
+        "raw_rmse": 2.0474,
+        "fused_rmse": 0.0294,
+        "reduction_pct": 98.56,
+        "samples": 178
+      },
+      "lidar_obstacle_3d_m": {
+        "raw_rmse": 0.1297,
+        "fused_rmse": 0.0069,
+        "reduction_pct": 94.69,
+        "samples": 152
+      }
+    },
+    "checks": {
+      "trace_has_200_frames": true,
+      "unaligned_clock_rejected": true,
+      "skew_spikes_rejected": true,
+      "partial_bundles_without_lidar": true,
+      "max_skew_within_40ms": true,
+      "altitude_rmse_reduction_ge_90pct": true,
+      "gps_ned_rmse_reduction_ge_90pct": true,
+      "camera_target_rmse_reduction_ge_90pct": true,
+      "lidar_obstacle_rmse_reduction_ge_90pct": true
+    },
+    "passed": true
+  },
+  "replay": {
+    "db_path": "C:\\Users\\Arda\\Desktop\\gökay\\storage\\logs\\gokay_gazebo_flight.db",
+    "replayed_sensor_events": 11247,
+    "recorded_synced_bundles": 1960,
+    "replayed_synced_bundles": 1961,
+    "synchronizer_stats": {
+      "synced_bundles_published": 1961,
+      "dropped_due_to_time_skew": 0,
+      "partial_bundles_without_lidar": 0,
+      "per_sensor_rx_counts": {
+        "camera": 1961,
+        "gps": 1961,
+        "radar": 1961,
+        "motors": 3126,
+        "lidar": 1961
+      },
+      "skew_avg_ms": 2.451,
+      "skew_p95_ms": 18.508,
+      "skew_max_ms": 19.997,
+      "centroid_reference_xyz_m": [
+        0.054,
+        0.0,
+        -0.008
+      ]
+    },
+    "checks": {
+      "replayed_events_positive": true,
+      "synced_bundles_positive": true,
+      "skew_within_tolerance": true,
+      "covers_recorded_bundle_count": true
+    },
+    "passed": true
+  }
+}

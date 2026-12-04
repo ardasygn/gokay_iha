@@ -1,0 +1,595 @@
+<Window
+    x:Class="aikamera.KameraWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="AI Kamera Kontrol &amp; Gözlem İstasyonu"
+    Width="1360"
+    Height="820"
+    MinWidth="1150"
+    MinHeight="700"
+    Background="#F8FAFC"
+    FontFamily="Segoe UI, Segoe UI Variable, sans-serif"
+    WindowStartupLocation="CenterScreen">
+
+    <!--  ================= 🎨 MODERN LIGHT / SLATE THEME STYLES =================  -->
+    <Window.Resources>
+        <!--  Renk Paleti  -->
+        <SolidColorBrush x:Key="PrimaryBrush" Color="#4F46E5" />
+        <SolidColorBrush x:Key="PrimaryHover" Color="#4338CA" />
+        <SolidColorBrush x:Key="CardBackground" Color="#FFFFFF" />
+        <SolidColorBrush x:Key="BorderColor" Color="#E2E8F0" />
+        <SolidColorBrush x:Key="TextPrimary" Color="#0F172A" />
+        <SolidColorBrush x:Key="TextSecondary" Color="#64748B" />
+        <SolidColorBrush x:Key="InputBg" Color="#F1F5F9" />
+
+        <!--  Kart Gölge Efekti  -->
+        <DropShadowEffect
+            x:Key="PanelShadow"
+            BlurRadius="18"
+            Direction="270"
+            Opacity="0.06"
+            ShadowDepth="4"
+            Color="#0F172A" />
+
+        <!--  ================= 🌟 MODERN İNCE SCROLLBAR STİLİ =================  -->
+        <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="6" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ScrollBar}">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="true">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="{x:Type Thumb}">
+                                                <Border Background="#FFF8FAFC" CornerRadius="6" />
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="true">
+                                <Setter Property="Opacity" Value="0.75" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--  Birincil Modern Buton Stili  -->
+        <Style x:Key="ModernButton" TargetType="Button">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBrush}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="9"
+                            SnapsToDevicePixels="True">
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.90" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.80" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--  İkincil Geri / Nötr Buton  -->
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="#FFFFFF" />
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderColor}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="14,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="9"
+                            SnapsToDevicePixels="True">
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#F1F5F9" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#E2E8F0" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--  Modern Input TextBox Stili  -->
+        <Style x:Key="ModernTextBox" TargetType="TextBox">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+            <Setter Property="Background" Value="{StaticResource InputBg}" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderColor}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border
+                            x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="8"
+                            SnapsToDevicePixels="True">
+                            <ScrollViewer
+                                x:Name="PART_ContentHost"
+                                Focusable="False"
+                                HorizontalScrollBarVisibility="Hidden"
+                                VerticalScrollBarVisibility="Hidden" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter TargetName="border" Property="BorderBrush" Value="{StaticResource PrimaryBrush}" />
+                                <Setter TargetName="border" Property="Background" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!--  ================= MAIN LAYOUT CONTAINER =================  -->
+    <Grid Margin="24,18,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!--  ================= 0. HEADER CONTROL BAR =================  -->
+        <Border
+            Grid.Row="0"
+            Margin="0,0,0,16"
+            Padding="18,12"
+            Background="{StaticResource CardBackground}"
+            BorderBrush="{StaticResource BorderColor}"
+            BorderThickness="1"
+            ClipToBounds="True"
+            CornerRadius="14">
+
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!--  Geri Dön Butonu  -->
+                <Button
+                    Grid.Column="1"
+                    Height="36"
+                    Margin="24,0,866,0"
+                    Background="#FFD6D6D6"
+                    Click="BtnNasil_Click"
+                    Content="? Nasıl Kullanılır ? "
+                    Foreground="Black"
+                    Style="{StaticResource ModernButton}" />
+
+                <Button
+                    Grid.Column="0"
+                    Height="36"
+                    Click="BtnGeriDon_Click"
+                    Content="← Ana Ekrana Dön"
+                    Style="{StaticResource SecondaryButton}" />
+
+
+
+                <!--  Başlık ve Akış Rozeti  -->
+                <StackPanel
+                    Grid.Column="1"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal">
+                    <Border
+                        Margin="0,0,12,0"
+                        Padding="8,4"
+                        Background="#EEF2FF"
+                        BorderBrush="#C7D2FE"
+                        BorderThickness="1"
+                        CornerRadius="6">
+                        <TextBlock
+                            FontSize="11"
+                            FontWeight="Bold"
+                            Foreground="{StaticResource PrimaryBrush}"
+                            Text="LIVE STREAM" />
+                    </Border>
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="18"
+                        FontWeight="Bold"
+                        Foreground="{StaticResource TextPrimary}"
+                        Text="AI Kamera &amp; Akış Komuta Merkezi" />
+                </StackPanel>
+
+                <!--  Sistem Aktif Durum Göstergesi  -->
+                <Border
+                    Grid.Column="2"
+                    Padding="12,5"
+                    VerticalAlignment="Center"
+                    Background="#ECFDF5"
+                    BorderBrush="#A7F3D0"
+                    BorderThickness="1"
+                    CornerRadius="20">
+                    <StackPanel VerticalAlignment="Center" Orientation="Horizontal">
+                        <Ellipse
+                            Width="8"
+                            Height="8"
+                            Margin="0,0,6,0"
+                            Fill="#10B981" />
+                        <TextBlock
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="#047857"
+                            Text="Sistem Aktif" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!--  ================= 1. MAIN SPLIT COLUMNS =================  -->
+        <Grid x:Name="ekran" Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="360" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!--  SOL PANEL: KONTROLLER & AI KARTLARI  -->
+            <ScrollViewer
+                Grid.Column="0"
+                Margin="0,0,18,0"
+                HorizontalScrollBarVisibility="Disabled"
+                VerticalScrollBarVisibility="Auto">
+                <StackPanel VerticalAlignment="Top">
+
+                    <!--  KART 1: KAMERA BAĞLANTISI  -->
+                    <Border
+                        Margin="0,0,0,14"
+                        Padding="18"
+                        Background="{StaticResource CardBackground}"
+                        BorderBrush="{StaticResource BorderColor}"
+                        BorderThickness="1"
+                        CornerRadius="14"
+                        Effect="{StaticResource PanelShadow}">
+                        <StackPanel>
+                            <TextBlock
+                                Margin="0,0,0,12"
+                                FontSize="15"
+                                FontWeight="Bold"
+                                Foreground="{StaticResource TextPrimary}"
+                                Text="Ağ / IP Kamera Bağlantısı" />
+
+                            <TextBlock
+                                Margin="0,0,0,6"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource TextSecondary}"
+                                Text="RTSP / Kamera Adresi:" />
+
+                            <TextBox
+                                x:Name="TxtKameraAdi"
+                                Height="38"
+                                Style="{StaticResource ModernTextBox}"
+                                Text="rtsp://kamera.ardas.online:8554/live/kamera" />
+
+                            <Button
+                                x:Name="BtnDondur"
+                                Height="38"
+                                Margin="0,12,0,0"
+                                Background="#6366F1"
+                                Click="BtnDondur_Click"
+                                Content="Görüntüyü Döndür (0°)"
+                                Style="{StaticResource ModernButton}" />
+
+                            <Button
+                                x:Name="Btndurum"
+                                Height="42"
+                                Margin="0,10,0,0"
+                                Background="#DC2626"
+                                Click="Btndurum_Click"
+                                Content="Kamerayı Başlat"
+                                FontSize="14"
+                                Style="{StaticResource ModernButton}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!--  KART 2: MEDYA ARAÇLARI & GEMINI  -->
+                    <Border
+                        Margin="0,0,0,14"
+                        Padding="18"
+                        Background="{StaticResource CardBackground}"
+                        BorderBrush="{StaticResource BorderColor}"
+                        BorderThickness="1"
+                        CornerRadius="14"
+                        Effect="{StaticResource PanelShadow}">
+                        <StackPanel>
+                            <TextBlock
+                                Margin="0,0,0,12"
+                                FontSize="15"
+                                FontWeight="Bold"
+                                Foreground="{StaticResource TextPrimary}"
+                                Text="Kamera &amp; Medya Araçları" />
+
+                            <StackPanel x:Name="secenekler" Visibility="Visible">
+                                <Button
+                                    x:Name="Btnkaydet"
+                                    Height="38"
+                                    Margin="0,0,0,8"
+                                    Background="#059669"
+                                    Click="btn_gorselkaydet"
+                                    Content="Anlık Kareyi Kaydet"
+                                    Style="{StaticResource ModernButton}" />
+
+                                <Button
+                                    x:Name="BtnVideoKaydet"
+                                    Height="38"
+                                    Margin="0,0,0,8"
+                                    Background="#7C3AED"
+                                    Click="BtnVideoKaydet_Click"
+                                    Content="Video Kaydı Başlat"
+                                    Style="{StaticResource ModernButton}" />
+
+                                <Button
+                                    x:Name="BtnHdFotoCek"
+                                    Height="38"
+                                    Margin="0,0,0,8"
+                                    Background="#0284C7"
+                                    Click="BtnHdFotoCek_Click"
+                                    Content="HD Upscale Fotoğraf Çek"
+                                    Style="{StaticResource ModernButton}" />
+
+                                <Button
+                                    x:Name="BtnGeminiyesorgulat"
+                                    Height="40"
+                                    Margin="0,0,0,0"
+                                    Background="#D97706"
+                                    Click="Btngeminisorgulat_Click"
+                                    Content="Gemini AI ile Analiz Et"
+                                    Style="{StaticResource ModernButton}" />
+
+                                <!--  GEMINI SORU GİRİŞİ  -->
+                                <TextBlock
+                                    Margin="0,12,0,4"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextSecondary}"
+                                    Text="Gemini Yapay Zeka Sorusu:" />
+
+                                <TextBox
+                                    x:Name="TxtGeminiSoru"
+                                    Height="38"
+                                    Style="{StaticResource ModernTextBox}"
+                                    Text="Bu görselde ne görüyorsun? Detaylı açıkla." />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!--  KART 3: GEMINI AI ÇIKTI PANELİ  -->
+                    <StackPanel x:Name="geminiPanel" Visibility="Hidden">
+                        <Border
+                            Padding="18"
+                            Background="{StaticResource CardBackground}"
+                            BorderBrush="{StaticResource BorderColor}"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            Effect="{StaticResource PanelShadow}">
+                            <StackPanel>
+                                <TextBlock
+                                    Margin="0,0,0,10"
+                                    FontSize="14"
+                                    FontWeight="Bold"
+                                    Foreground="{StaticResource PrimaryBrush}"
+                                    Text="Gemini AI Analiz Çıktısı" />
+
+                                <Border
+                                    Padding="10"
+                                    Background="#F8FAFC"
+                                    BorderBrush="{StaticResource BorderColor}"
+                                    BorderThickness="1"
+                                    CornerRadius="10">
+                                    <TextBox
+                                        x:Name="geminicevap"
+                                        Height="180"
+                                        AcceptsReturn="True"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        FontSize="13"
+                                        Foreground="{StaticResource TextPrimary}"
+                                        IsReadOnly="True"
+                                        TextWrapping="Wrap"
+                                        VerticalScrollBarVisibility="Auto" />
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                </StackPanel>
+            </ScrollViewer>
+
+            <!--  SAĞ PANEL: MONİTÖR EKRANI  -->
+            <Border
+                Grid.Column="1"
+                Padding="12"
+                Background="{StaticResource CardBackground}"
+                BorderBrush="{StaticResource BorderColor}"
+                BorderThickness="1"
+                CornerRadius="16"
+                Effect="{StaticResource PanelShadow}">
+                <Grid>
+                    <!--  Kamera Ekranı Çerçevesi (Net Kontrast İçin Koyu Monitör Alanı)  -->
+                    <Border
+                        Background="#0F172A"
+                        BorderBrush="#1E293B"
+                        BorderThickness="1"
+                        ClipToBounds="True"
+                        CornerRadius="12">
+                        <Grid>
+                            <!--  CANLI KAMERA GÖRÜNTÜSÜ  -->
+                            <Image
+                                x:Name="Goruntu"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Cursor="Hand"
+                                MouseLeftButtonUp="Goruntu_MouseLeftButtonUp"
+                                RenderOptions.BitmapScalingMode="HighQuality"
+                                Stretch="Uniform" />
+
+                            <!--  DURAKLATMA ROZETİ  -->
+                            <Border
+                                x:Name="duraklatmaRozeti"
+                                Padding="18,12"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Background="#E60F172A"
+                                BorderBrush="#4F46E5"
+                                BorderThickness="1.5"
+                                CornerRadius="12"
+                                IsHitTestVisible="False"
+                                Visibility="Hidden">
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        FontSize="15"
+                                        FontWeight="Bold"
+                                        Foreground="#FFFFFF"
+                                        Text="YAYIN DURAKLATILDI" />
+                                    <TextBlock
+                                        Margin="0,4,0,0"
+                                        HorizontalAlignment="Center"
+                                        FontSize="12"
+                                        Foreground="#94A3B8"
+                                        Text="Canlı yayına dönmek için ekrana tıklayın" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  KAMERA BEKLEME / SİNYAL YOK ALANI  -->
+                            <StackPanel
+                                x:Name="kamerabekleme"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                IsHitTestVisible="False">
+                                <Border
+                                    Width="48"
+                                    Height="48"
+                                    Margin="0,0,0,10"
+                                    HorizontalAlignment="Center"
+                                    Background="#1E293B"
+                                    CornerRadius="12">
+                                    <Path
+                                        Width="22"
+                                        Height="22"
+                                        Data="M4,4 H20 V16 H4 Z M20,8 L28,4 V16 L20,12"
+                                        Fill="#64748B"
+                                        Stretch="Uniform" />
+                                </Border>
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="#94A3B8"
+                                    Text="Kamera Akışı Bekleniyor..." />
+                            </StackPanel>
+
+                            <!--  CANLI KAYIT ROZETİ  -->
+                            <StackPanel
+                                x:Name="kamerakayit"
+                                Margin="0,16,0,0"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Top"
+                                Orientation="Horizontal"
+                                Visibility="Hidden">
+                                <Border
+                                    Padding="12,5"
+                                    Background="#DC2626"
+                                    CornerRadius="16">
+                                    <StackPanel VerticalAlignment="Center" Orientation="Horizontal">
+                                        <Ellipse
+                                            Width="8"
+                                            Height="8"
+                                            Margin="0,0,6,0"
+                                            Fill="White" />
+                                        <TextBlock
+                                            x:Name="TxtKamerakayit"
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="White"
+                                            Text="CANLI KAYITTA" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!--  ALT HUD BİLGİ ŞERİDİ  -->
+                            <Border
+                                Padding="14,8"
+                                VerticalAlignment="Bottom"
+                                Background="#E60F172A"
+                                BorderBrush="#1E293B"
+                                BorderThickness="0,1,0,0">
+                                <Grid>
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        FontSize="12"
+                                        Foreground="#94A3B8"
+                                        Text="Canlı Gözlem Monitörü" />
+                                    <TextBlock
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        FontSize="12"
+                                        FontWeight="SemiBold"
+                                        Foreground="#818CF8"
+                                        Text="1080p | Düşük Gecikmeli Akış" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+
+        </Grid>
+    </Grid>
+</Window>

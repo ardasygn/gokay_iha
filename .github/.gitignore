@@ -1,0 +1,107 @@
+# ==============================================================================
+# GÖKAY İHA TAKIMI - .gitignore
+# ==============================================================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Sanal Ortamlar (Virtual Environments) ---
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# --- Test ve Kapsam (Testing & Coverage) ---
+.pytest_cache/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+
+# --- .NET, C#, WPF ve MAUI ---
+[Bb]in/
+[Oo]bj/
+
+# Visual Studio dosyaları
+.vs/
+*.user
+*.userosscache
+*.suo
+*.userprefs
+*.sln.docstates
+*.DotSettings.user
+
+# Derleme ve Test Çıktıları
+*.baml
+*.appx
+*.msix
+*.apk
+*.aab
+
+# NuGet paketleri
+*.nupkg
+*.snupkg
+**/packages/*
+!**/packages/build/
+project.lock.json
+project.assets.json
+
+# --- İşletim Sistemi ve IDE Dosyaları ---
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# VS Code & JetBrains
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# --- Yerel ve Güvenlik Konfigürasyonları ---
+.env
+.env.*
+!.env.example
+maps_config.json
+ayarlar.json
+secrets.json
+
+# --- Uçuş ve Simülasyon Veritabanı / Kara Kutu Logları ---
+storage/logs/*
+!storage/logs/.gitkeep
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

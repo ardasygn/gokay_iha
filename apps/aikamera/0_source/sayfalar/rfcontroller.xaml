@@ -1,0 +1,811 @@
+﻿<Window
+    x:Class="aikamera.rfcontroller"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="DRONE SDR RF Spektrum Dinleme &amp; AI Anomali İstasyonu"
+    Width="1380"
+    Height="780"
+    Background="#F1F5F9"
+    FontFamily="Segoe UI"
+    WindowStartupLocation="CenterScreen"
+    mc:Ignorable="d">
+
+    <Window.Resources>
+        <!--  Modern Kart Tasarımı Stili  -->
+        <Style x:Key="CardPanel" TargetType="Border">
+            <Setter Property="Background" Value="#FFFFFF" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="16" />
+            <Setter Property="Margin" Value="6" />
+            <Setter Property="Effect">
+                <Setter.Value>
+                    <DropShadowEffect
+                        BlurRadius="12"
+                        Direction="270"
+                        Opacity="0.18"
+                        ShadowDepth="2"
+                        Color="#94A3B8" />
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!--  Modern Buton Stili  -->
+        <Style x:Key="ModernButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}"
+                            CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <!--  Üst Başlık & Kontrol Çubuğu  -->
+            <RowDefinition Height="*" />
+            <!--  Ana İçerik Grid (3 Sütun)  -->
+            <RowDefinition Height="Auto" />
+            <!--  Alt Bilgi Çubuğu (Status Bar)  -->
+        </Grid.RowDefinitions>
+
+        <!--  ================= 1. ÜST BAŞLIK & KONTROL ÇUBUĞU =================  -->
+        <Border
+            Grid.Row="0"
+            Margin="6,0,6,10"
+            Padding="14,10"
+            Style="{StaticResource CardPanel}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!--  Kapat / Geri Dön  -->
+                <Button
+                    x:Name="BtnGeriDon"
+                    Grid.Column="0"
+                    Width="90"
+                    Height="36"
+                    Margin="0,0,14,0"
+                    Background="#64748B"
+                    Click="BtnGeriDon_Click"
+                    Content="← Kapat"
+                    Style="{StaticResource ModernButton}" />
+
+                <!--  ARM Durum Rozeti  -->
+                <Border
+                    x:Name="BadgeArmStatus"
+                    Grid.Column="1"
+                    Margin="0,0,16,0"
+                    Padding="12,6"
+                    VerticalAlignment="Center"
+                    Background="#FEE2E2"
+                    CornerRadius="8">
+                    <TextBlock
+                        x:Name="TxtArmStatus"
+                        FontSize="13"
+                        FontWeight="Bold"
+                        Foreground="#991B1B"
+                        Text="🛑 BAĞLANTI YOK (DISARMED)" />
+                </Border>
+
+                <!--  Başlık  -->
+                <TextBlock
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    FontSize="18"
+                    FontWeight="Bold"
+                    Foreground="#0F172A"
+                    Text="DRONE SDR RF Spektrum Dinleme &amp; AI Anomali İstasyonu" />
+
+                <!--  Kullanıcı Rolü  -->
+                <StackPanel
+                    Grid.Column="3"
+                    Margin="0,0,16,0"
+                    VerticalAlignment="Center"
+                    Orientation="Horizontal">
+                    <TextBlock
+                        Margin="0,0,8,0"
+                        VerticalAlignment="Center"
+                        FontWeight="SemiBold"
+                        Foreground="#475569"
+                        Text="Rol:" />
+                    <ComboBox
+                        x:Name="CmbUserRole"
+                        Width="110"
+                        Height="32"
+                        SelectedIndex="0"
+                        SelectionChanged="CmbUserRole_SelectionChanged">
+                        <ComboBoxItem Content="Admin" />
+                        <ComboBoxItem Content="Operatör" />
+                        <ComboBoxItem Content="Analist" />
+                    </ComboBox>
+                </StackPanel>
+
+                <!--  Sistemi ARM Et Butonu  -->
+                <Button
+                    x:Name="BtnArmSystem"
+                    Grid.Column="4"
+                    Width="160"
+                    Height="36"
+                    Margin="0,0,10,0"
+                    Background="#F59E0B"
+                    Click="BtnArmSystem_Click"
+                    Content="🔒 SİSTEMİ ARM ET"
+                    Style="{StaticResource ModernButton}" />
+
+                <!--  Acil Durdurma (E-STOP)  -->
+                <Button
+                    x:Name="BtnEmergencyStop"
+                    Grid.Column="5"
+                    Width="110"
+                    Height="36"
+                    Background="#EF4444"
+                    Click="BtnEmergencyStop_Click"
+                    Content="⛔ E-STOP"
+                    FontWeight="Bold"
+                    Style="{StaticResource ModernButton}" />
+            </Grid>
+        </Border>
+
+        <!--  ================= 2. ANA İÇERİK (3 SÜTUN) =================  -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="340" />
+                <!--  Sol: Bağlantı & SDR Kanalları  -->
+                <ColumnDefinition Width="*" />
+                <!--  Orta: Canlı Telemetri & Gain  -->
+                <ColumnDefinition Width="420" />
+                <!--  Sağ: Loglar & AI Teşhis  -->
+            </Grid.ColumnDefinitions>
+
+            <!--  ================= SOL SÜTUN =================  -->
+            <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <!--  Cihaz / Sunucu Bağlantısı  -->
+                    <Border Style="{StaticResource CardPanel}">
+                        <StackPanel>
+                            <TextBlock
+                                Margin="0,0,0,10"
+                                FontSize="14"
+                                FontWeight="Bold"
+                                Foreground="#1E293B"
+                                Text="🌐 SDR Cihaz / TCP Bağlantısı" />
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox
+                                    x:Name="TxtHost"
+                                    Height="34"
+                                    Margin="0,0,6,0"
+                                    Padding="8,0"
+                                    VerticalContentAlignment="Center"
+                                    FontSize="13"
+                                    Text="127.0.0.1:1234" />
+                                <Button
+                                    x:Name="BtnConnect"
+                                    Grid.Column="1"
+                                    Width="90"
+                                    Height="34"
+                                    Background="#10B981"
+                                    Click="BtnConnect_Click"
+                                    Content="📡 Bağlan"
+                                    Style="{StaticResource ModernButton}" />
+                            </Grid>
+
+                            <!--  Bağlantı Durumu & Ping  -->
+                            <Grid Margin="0,4,0,0">
+                                <StackPanel VerticalAlignment="Center" Orientation="Horizontal">
+                                    <Ellipse
+                                        x:Name="LedHeartbeat"
+                                        Width="10"
+                                        Height="10"
+                                        Margin="0,0,6,0"
+                                        Fill="#EF4444" />
+                                    <TextBlock
+                                        x:Name="TxtHeartbeatStatus"
+                                        FontSize="12"
+                                        Foreground="#64748B"
+                                        Text="Bağlantı Yok" />
+                                </StackPanel>
+                                <TextBlock
+                                    x:Name="TxtPing"
+                                    HorizontalAlignment="Right"
+                                    FontSize="12"
+                                    Foreground="#64748B"
+                                    Text="Ping: -- ms" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!--  SDR Dinleme Kanalları  -->
+                    <Border Style="{StaticResource CardPanel}">
+                        <StackPanel>
+                            <TextBlock
+                                Margin="0,0,0,12"
+                                FontSize="14"
+                                FontWeight="Bold"
+                                Foreground="#1E293B"
+                                Text="📻 SDR Dinleme Kanalları" />
+
+                            <!--  Kanal 1  -->
+                            <Border
+                                Margin="0,0,0,8"
+                                Padding="10"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="#0F172A"
+                                            Text="KANAL 1: ISM 2.4 GHz" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="#64748B"
+                                            Text="2400.0 - 2483.5 MHz (Drone RC)" />
+                                    </StackPanel>
+                                    <Button
+                                        x:Name="BtnChannel1"
+                                        Width="85"
+                                        Height="28"
+                                        HorizontalAlignment="Right"
+                                        Background="#64748B"
+                                        Click="BtnChannel1_Click"
+                                        Content="KAPALI"
+                                        Style="{StaticResource ModernButton}" />
+                                </Grid>
+                            </Border>
+
+                            <!--  Kanal 2  -->
+                            <Border
+                                Margin="0,0,0,8"
+                                Padding="10"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="#0F172A"
+                                            Text="KANAL 2: FPV 5.8 GHz" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="#64748B"
+                                            Text="5725.0 - 5875.0 MHz (Video)" />
+                                    </StackPanel>
+                                    <Button
+                                        x:Name="BtnChannel2"
+                                        Width="85"
+                                        Height="28"
+                                        HorizontalAlignment="Right"
+                                        Background="#64748B"
+                                        Click="BtnChannel2_Click"
+                                        Content="KAPALI"
+                                        Style="{StaticResource ModernButton}" />
+                                </Grid>
+                            </Border>
+
+                            <!--  Kanal 3  -->
+                            <Border
+                                Margin="0,0,0,8"
+                                Padding="10"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="#0F172A"
+                                            Text="KANAL 3: GNSS GPS L1" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="#64748B"
+                                            Text="1575.42 MHz (Konum)" />
+                                    </StackPanel>
+                                    <Button
+                                        x:Name="BtnChannel3"
+                                        Width="85"
+                                        Height="28"
+                                        HorizontalAlignment="Right"
+                                        Background="#64748B"
+                                        Click="BtnChannel3_Click"
+                                        Content="KAPALI"
+                                        Style="{StaticResource ModernButton}" />
+                                </Grid>
+                            </Border>
+
+                            <!--  Kanal 4  -->
+                            <Border
+                                Margin="0,0,0,12"
+                                Padding="10"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <Grid>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock
+                                            FontSize="12"
+                                            FontWeight="Bold"
+                                            Foreground="#0F172A"
+                                            Text="KANAL 4: Uzun Menzil RF" />
+                                        <TextBlock
+                                            FontSize="11"
+                                            Foreground="#64748B"
+                                            Text="868 MHz (LoRa / ELRS)" />
+                                    </StackPanel>
+                                    <Button
+                                        x:Name="BtnChannel4"
+                                        Width="85"
+                                        Height="28"
+                                        HorizontalAlignment="Right"
+                                        Background="#64748B"
+                                        Click="BtnChannel4_Click"
+                                        Content="KAPALI"
+                                        Style="{StaticResource ModernButton}" />
+                                </Grid>
+                            </Border>
+
+                            <!--  Özel Frekans Aralığı  -->
+                            <Border
+                                Margin="0,0,0,10"
+                                Padding="10"
+                                Background="#EEF2FF"
+                                BorderBrush="#C7D2FE"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <StackPanel>
+                                    <TextBlock
+                                        Margin="0,0,0,6"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#4338CA"
+                                        Text="🎯 Özel Frekans Dinleme Aralığı (MHz)" />
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox
+                                            x:Name="TxtCustomFreqStart"
+                                            Height="30"
+                                            HorizontalContentAlignment="Center"
+                                            VerticalContentAlignment="Center"
+                                            Text="2400.0" />
+                                        <TextBlock
+                                            Grid.Column="1"
+                                            Margin="6,0"
+                                            VerticalAlignment="Center"
+                                            FontWeight="Bold"
+                                            Text="-" />
+                                        <TextBox
+                                            x:Name="TxtCustomFreqEnd"
+                                            Grid.Column="2"
+                                            Height="30"
+                                            HorizontalContentAlignment="Center"
+                                            VerticalContentAlignment="Center"
+                                            Text="2483.5" />
+                                    </Grid>
+                                    <Button
+                                        x:Name="BtnStartCustomScan"
+                                        Height="32"
+                                        Background="#4F46E5"
+                                        Click="BtnStartCustomScan_Click"
+                                        Content="🎯 Bu Aralığı Dinle"
+                                        Style="{StaticResource ModernButton}" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  Tüm Kanalları Dinle  -->
+                            <Button
+                                x:Name="BtnAllChannelsOn"
+                                Height="36"
+                                Background="#3B82F6"
+                                Click="BtnAllChannelsOn_Click"
+                                Content="⚡ Tüm Kanalları Dinlemeye Al"
+                                Style="{StaticResource ModernButton}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!--  ================= ORTA SÜTUN (TELEMETRİ & GAIN) =================  -->
+            <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!--  Canlı Telemetri Kartları  -->
+                <Border Grid.Row="0" Style="{StaticResource CardPanel}">
+                    <StackPanel>
+                        <TextBlock
+                            Margin="0,0,0,14"
+                            FontSize="15"
+                            FontWeight="Bold"
+                            Foreground="#1E293B"
+                            Text="📊 Canlı Donanım &amp; Spektrum Telemetrisi" />
+
+                        <UniformGrid Columns="3" Rows="2">
+                            <!--  Anlık RSSI  -->
+                            <Border
+                                Margin="4"
+                                Padding="12"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <StackPanel>
+                                    <TextBlock
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#64748B"
+                                        Text="📶 ANLIK RSSI" />
+                                    <TextBlock
+                                        x:Name="LblRssi"
+                                        Margin="0,6,0,0"
+                                        FontSize="20"
+                                        FontWeight="Bold"
+                                        Foreground="#0F172A"
+                                        Text="-- dBm" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  SNR  -->
+                            <Border
+                                Margin="4"
+                                Padding="12"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <StackPanel>
+                                    <TextBlock
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#64748B"
+                                        Text="🔊 SİNYAL/GÜRÜLTÜ (SNR)" />
+                                    <TextBlock
+                                        x:Name="LblSnr"
+                                        Margin="0,6,0,0"
+                                        FontSize="20"
+                                        FontWeight="Bold"
+                                        Foreground="#0F172A"
+                                        Text="-- dB" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  GNSS Koruma  -->
+                            <Border
+                                Margin="4"
+                                Padding="12"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <StackPanel>
+                                    <TextBlock
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#64748B"
+                                        Text="🛡️ GNSS KORUMA" />
+                                    <TextBlock
+                                        x:Name="LblGnssStatus"
+                                        Margin="0,8,0,0"
+                                        FontSize="13"
+                                        FontWeight="Bold"
+                                        Foreground="#94A3B8"
+                                        Text="BAĞLANTI YOK" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  Sıcaklık  -->
+                            <Border
+                                Margin="4"
+                                Padding="12"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <StackPanel>
+                                    <TextBlock
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#64748B"
+                                        Text="🌡️ DONANIM SICAKLIK" />
+                                    <TextBlock
+                                        x:Name="LblTemp"
+                                        Margin="0,4,0,4"
+                                        FontSize="18"
+                                        FontWeight="Bold"
+                                        Foreground="#0F172A"
+                                        Text="-- °C" />
+                                    <ProgressBar
+                                        x:Name="PrgTemp"
+                                        Height="5"
+                                        Background="#E2E8F0"
+                                        Foreground="#F59E0B"
+                                        Maximum="100"
+                                        Value="0" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  Voltaj  -->
+                            <Border
+                                Margin="4"
+                                Padding="12"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <StackPanel>
+                                    <TextBlock
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#64748B"
+                                        Text="⚡ SDR VOLTAJ" />
+                                    <TextBlock
+                                        x:Name="LblVolt"
+                                        Margin="0,4,0,0"
+                                        FontSize="18"
+                                        FontWeight="Bold"
+                                        Foreground="#0F172A"
+                                        Text="-- V" />
+                                    <TextBlock
+                                        x:Name="LblVoltStatus"
+                                        FontSize="11"
+                                        Foreground="#64748B"
+                                        Text="Bekleniyor..." />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  Watchdog Timer  -->
+                            <Border
+                                Margin="4"
+                                Padding="12"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <StackPanel>
+                                    <TextBlock
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#64748B"
+                                        Text="⏱️ HARDWARE WATCHDOG" />
+                                    <TextBlock
+                                        x:Name="LblTimerDisplay"
+                                        Margin="0,6,0,0"
+                                        FontSize="20"
+                                        FontWeight="Bold"
+                                        Foreground="#DC2626"
+                                        Text="00:00" />
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+                    </StackPanel>
+                </Border>
+
+                <!--  SDR Gain Kontrolü  -->
+                <Border Grid.Row="1" Style="{StaticResource CardPanel}">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <TextBlock
+                                FontSize="13"
+                                FontWeight="Bold"
+                                Foreground="#1E293B"
+                                Text="🎚️ SDR ALIM HASSASİYETİ (LNA / RF GAIN)" />
+                            <TextBlock
+                                x:Name="LblGainVal"
+                                HorizontalAlignment="Right"
+                                FontSize="14"
+                                FontWeight="Bold"
+                                Foreground="#2563EB"
+                                Text="20 dB" />
+                        </Grid>
+                        <Slider
+                            x:Name="SliderGain"
+                            Margin="0,4,0,6"
+                            IsSnapToTickEnabled="True"
+                            Maximum="50"
+                            Minimum="0"
+                            TickFrequency="1"
+                            ValueChanged="SliderGain_ValueChanged"
+                            Value="20" />
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="#64748B"
+                            Text="Zayıf sinyalleri yakalamak için gain değerini arttırın, gürültülü ortamda düşürün." />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!--  ================= SAĞ SÜTUN (LOGLAR & AI TEŞHİS) =================  -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <!--  Audit Log Tablosu  -->
+                    <RowDefinition Height="*" />
+                    <!--  AI Teşhis Terminali  -->
+                </Grid.RowDefinitions>
+
+                <!--  Audit Log  -->
+                <Border Grid.Row="0" Style="{StaticResource CardPanel}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <!--  Log Başlığı & CSV İndir  -->
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                FontSize="14"
+                                FontWeight="Bold"
+                                Foreground="#1E293B"
+                                Text="📋 Audit Log &amp; İşlem Geçmişi" />
+                            <Button
+                                x:Name="BtnExportAuditLog"
+                                Width="90"
+                                Height="28"
+                                HorizontalAlignment="Right"
+                                Background="#0284C7"
+                                Click="BtnExportAuditLog_Click"
+                                Content="📥 CSV İndir"
+                                Style="{StaticResource ModernButton}" />
+                        </Grid>
+
+                        <!--  DataGrid  -->
+                        <DataGrid
+                            x:Name="GridAuditLog"
+                            Grid.Row="1"
+                            AutoGenerateColumns="False"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            GridLinesVisibility="Horizontal"
+                            HeadersVisibility="Column"
+                            IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn
+                                    Width="70"
+                                    Binding="{Binding Timestamp}"
+                                    Header="Saat" />
+                                <DataGridTextColumn
+                                    Width="80"
+                                    Binding="{Binding UserRole}"
+                                    Header="Rol" />
+                                <DataGridTextColumn
+                                    Width="*"
+                                    Binding="{Binding Action}"
+                                    Header="İşlem" />
+                                <DataGridTextColumn
+                                    Width="90"
+                                    Binding="{Binding Result}"
+                                    Header="Sonuç" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+
+                        <Button
+                            x:Name="BtnClearAuditLog"
+                            Grid.Row="2"
+                            Width="110"
+                            Height="24"
+                            Margin="0,6,0,0"
+                            HorizontalAlignment="Right"
+                            Background="#94A3B8"
+                            Click="BtnClearAuditLog_Click"
+                            Content="🗑️ Logları Temizle"
+                            Style="{StaticResource ModernButton}" />
+                    </Grid>
+                </Border>
+
+                <!--  AI Spektrum Anomali Teşhisi  -->
+                <Border Grid.Row="1" Style="{StaticResource CardPanel}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock
+                            Grid.Row="0"
+                            Margin="0,0,0,8"
+                            FontSize="14"
+                            FontWeight="Bold"
+                            Foreground="#1E293B"
+                            Text="🧠 AI Spektrum Teşhis Terminali" />
+
+                        <!--  Terminal Çıktı Ekranı  -->
+                        <TextBox
+                            x:Name="TxtAiDiagnosticOutput"
+                            Grid.Row="1"
+                            Padding="10"
+                            Background="#0F172A"
+                            BorderThickness="0"
+                            FontFamily="Consolas"
+                            FontSize="12"
+                            Foreground="#38BDF8"
+                            IsReadOnly="True"
+                            Text="[BEKLEMEDE] Cihaz bağlantısı bekleniyor...&#x0a;Gerçek spektrum verisi aktığında 'Sinyali AI'a Gönder' butonu aktif olacaktır."
+                            TextWrapping="Wrap"
+                            VerticalScrollBarVisibility="Auto" />
+
+                        <Grid Grid.Row="2" Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                x:Name="BtnSendToAi"
+                                Height="36"
+                                Margin="0,0,6,0"
+                                Background="#059669"
+                                Click="BtnSendToAi_Click"
+                                Content="🚀 Sinyali AI'a Gönder &amp; Anomaliyi Teşhis Et"
+                                FontWeight="Bold"
+                                Style="{StaticResource ModernButton}" />
+                            <Button
+                                x:Name="BtnClearAi"
+                                Grid.Column="1"
+                                Width="80"
+                                Height="36"
+                                Background="#64748B"
+                                Click="BtnClearAi_Click"
+                                Content="🗑️ Temizle"
+                                Style="{StaticResource ModernButton}" />
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!--  ================= 3. ALT BİLGİ ÇUBUĞU (STATUS BAR) =================  -->
+        <Border
+            Grid.Row="2"
+            Margin="6,8,6,0"
+            Padding="12,6"
+            Style="{StaticResource CardPanel}">
+            <TextBlock
+                x:Name="LblStatusLog"
+                FontSize="12"
+                Foreground="#475569"
+                Text="Cihaz bağlantısı bekleniyor. Sunucuya bağlanın." />
+        </Border>
+    </Grid>
+</Window>

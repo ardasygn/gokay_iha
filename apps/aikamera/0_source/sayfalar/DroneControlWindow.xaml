@@ -1,0 +1,872 @@
+<Window
+    x:Class="aikamera.DroneControlWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Drone Bulut Kontrol &amp; Kumanda İstasyonu"
+    Width="1320"
+    Height="780"
+    MinWidth="1100"
+    MinHeight="680"
+    Background="#F0F4F8"
+    Focusable="True"
+    FontFamily="Segoe UI, Segoe UI Variable, Microsoft YaHei UI, sans-serif"
+    MouseDown="Window_MouseDown"
+    PreviewKeyDown="Window_PreviewKeyDown"
+    PreviewKeyUp="Window_PreviewKeyUp"
+    WindowStartupLocation="CenterScreen">
+
+    <!--  ================= 🎨 MODERN TASARIM VE STİL KAYNAKLARI =================  -->
+    <Window.Resources>
+        <DropShadowEffect
+            x:Key="CardShadow"
+            BlurRadius="20"
+            Direction="270"
+            Opacity="0.08"
+            ShadowDepth="4"
+            Color="#0F172A" />
+
+        <Style x:Key="ModernButton" TargetType="Button">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="10"
+                            SnapsToDevicePixels="True">
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.88" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.75" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="border" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SecondaryButton" TargetType="Button">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="#FFFFFF" />
+            <Setter Property="Foreground" Value="#334155" />
+            <Setter Property="BorderBrush" Value="#E2E8F0" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Padding" Value="16,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="10"
+                            SnapsToDevicePixels="True">
+                            <ContentPresenter
+                                Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#F8FAFC" />
+                                <Setter TargetName="border" Property="BorderBrush" Value="#CBD5E1" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#F1F5F9" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ModernTextBox" TargetType="TextBox">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="#1E293B" />
+            <Setter Property="Background" Value="#F8FAFC" />
+            <Setter Property="BorderBrush" Value="#E2E8F0" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border
+                            x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="10"
+                            SnapsToDevicePixels="True">
+                            <ScrollViewer
+                                x:Name="PART_ContentHost"
+                                Focusable="False"
+                                HorizontalScrollBarVisibility="Hidden"
+                                VerticalScrollBarVisibility="Hidden" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="BorderBrush" Value="#94A3B8" />
+                            </Trigger>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter TargetName="border" Property="BorderBrush" Value="#6366F1" />
+                                <Setter TargetName="border" Property="Background" Value="#FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!--  ================= ANA ARKA PLAN =================  -->
+    <Grid>
+        <Grid.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Offset="0.0" Color="#F0F4F8" />
+                <GradientStop Offset="0.5" Color="#E8F0FE" />
+                <GradientStop Offset="1.0" Color="#E0ECFF" />
+            </LinearGradientBrush>
+        </Grid.Background>
+
+        <Canvas IsHitTestVisible="False">
+            <Path
+                Data="M 0,40 Q 30,10 60,30 Q 90,0 130,20 Q 170,10 190,40 Q 210,70 170,80 L 0,80 Z"
+                Fill="#FFFFFF"
+                Opacity="0.5" />
+            <Path
+                Canvas.Top="10"
+                Canvas.Right="40"
+                Data="M 40,50 a 25,25 0 0,1 35,-15 a 35,35 0 0,1 55,-5 a 25,25 0 0,1 35,20 a 20,20 0 0,1 -10,35 l -105,0 a 20,20 0 0,1 -10,-35 z"
+                Fill="#FFFFFF"
+                Opacity="0.6" />
+            <Path
+                Canvas.Left="50"
+                Canvas.Bottom="20"
+                Data="M 30,40 a 20,20 0 0,1 30,-10 a 28,28 0 0,1 45,-5 a 20,20 0 0,1 30,15 a 15,15 0 0,1 -8,28 l -90,0 a 15,15 0 0,1 -7,-28 z"
+                Fill="#FFFFFF"
+                Opacity="0.4" />
+            <Path
+                Canvas.Right="120"
+                Canvas.Bottom="30"
+                Data="M 50,60 a 30,30 0 0,1 45,-20 a 40,40 0 0,1 65,-5 a 30,30 0 0,1 45,25 a 22,22 0 0,1 -12,40 l -130,0 a 22,22 0 0,1 -13,-40 z"
+                Fill="#FFFFFF"
+                Opacity="0.45" />
+        </Canvas>
+
+        <!--  ================= ANA İÇERİK =================  -->
+        <Grid Margin="24,18,24,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!--  0. ÜST BAŞLIK  -->
+            <Border
+                Grid.Row="0"
+                Margin="0,0,0,14"
+                Padding="16,12"
+                Background="#FFFFFF"
+                CornerRadius="16"
+                Effect="{StaticResource CardShadow}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Button
+                        Grid.Column="0"
+                        Height="38"
+                        Click="BtnGeriDon_Click"
+                        Content="⬅ Paneli Kapat"
+                        Style="{StaticResource SecondaryButton}" />
+
+                    <StackPanel
+                        Grid.Column="1"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Orientation="Horizontal">
+                        <Border
+                            Margin="0,0,10,0"
+                            Padding="8,4"
+                            Background="#EEF2FF"
+                            CornerRadius="8">
+                            <TextBlock
+                                FontSize="12"
+                                FontWeight="Bold"
+                                Foreground="#4F46E5"
+                                Text="🎮 MAVLink" />
+                        </Border>
+                        <TextBlock
+                            VerticalAlignment="Center"
+                            FontSize="20"
+                            FontWeight="Bold"
+                            Foreground="#0F172A"
+                            Text="Drone Bulut Kontrol &amp; Uçuş İstasyonu" />
+                    </StackPanel>
+
+                    <Border
+                        x:Name="PillDurum"
+                        Grid.Column="2"
+                        Padding="12,6"
+                        VerticalAlignment="Center"
+                        Background="#FEF2F2"
+                        BorderBrush="#FEE2E2"
+                        BorderThickness="1"
+                        CornerRadius="20">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse
+                                x:Name="LedStatus"
+                                Width="8"
+                                Height="8"
+                                Margin="0,0,6,0"
+                                Fill="#EF4444" />
+                            <TextBlock
+                                x:Name="TxtStatus"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Foreground="#991B1B"
+                                Text="Bağlantı Yok" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!--  1. BAĞLANTI AYARLARI VE KLAVYE MODU BUTONU  -->
+            <Border
+                Grid.Row="1"
+                Margin="0,0,0,16"
+                Padding="16,10"
+                Background="#FFFFFF"
+                CornerRadius="16"
+                Effect="{StaticResource CardShadow}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="90" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock
+                        Grid.Column="0"
+                        Margin="0,0,10,0"
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Foreground="#475569"
+                        Text="🌐 Sunucu:" />
+                    <TextBox
+                        x:Name="TxtDomain"
+                        Grid.Column="1"
+                        Height="36"
+                        Style="{StaticResource ModernTextBox}"
+                        Text="dronekontrol.ardas.online" />
+
+                    <TextBlock
+                        Grid.Column="2"
+                        Margin="15,0,10,0"
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Foreground="#475569"
+                        Text="Port:" />
+                    <TextBox
+                        x:Name="TxtPort"
+                        Grid.Column="3"
+                        Height="36"
+                        Style="{StaticResource ModernTextBox}"
+                        Text="14550" />
+
+                    <Button
+                        x:Name="BtnConnect"
+                        Grid.Column="4"
+                        Width="120"
+                        Height="36"
+                        Margin="12,0,0,0"
+                        Background="#10B981"
+                        Click="BtnConnect_Click"
+                        Content=" Bağlan"
+                        Style="{StaticResource ModernButton}" />
+
+                    <Button
+                        x:Name="BtnToggleKeyboard"
+                        Grid.Column="5"
+                        Width="190"
+                        Height="36"
+                        Margin="12,0,0,0"
+                        Background="#64748B"
+                        Click="BtnToggleKeyboard_Click"
+                        Content=" Klavye Modu: KAPALI"
+                        Style="{StaticResource ModernButton}" />
+                </Grid>
+            </Border>
+
+            <!--  2. 3 SÜTUNLU KONTROL GÖVDESİ  -->
+            <Grid Grid.Row="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="340" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="310" />
+                </Grid.ColumnDefinitions>
+
+                <!--  SOL: TELEMETRİ HUD & KLAVYE REHBERİ  -->
+                <ScrollViewer
+                    Grid.Column="0"
+                    Margin="0,0,16,0"
+                    VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <!--  Telemetri Kartı  -->
+                        <Border
+                            Margin="0,0,0,14"
+                            Padding="16"
+                            Background="#FFFFFF"
+                            CornerRadius="16"
+                            Effect="{StaticResource CardShadow}">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,12" Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,8,0"
+                                        FontSize="16"
+                                        Text="📊" />
+                                    <TextBlock
+                                        FontSize="15"
+                                        FontWeight="Bold"
+                                        Foreground="#1E293B"
+                                        Text="Canlı Telemetri" />
+                                </StackPanel>
+
+                                <UniformGrid Columns="2">
+                                    <Border
+                                        Margin="3"
+                                        Padding="10"
+                                        Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="10">
+                                        <StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="Bold"
+                                                Foreground="#64748B"
+                                                Text="İRTİFA" />
+                                            <TextBlock
+                                                x:Name="LblAlt"
+                                                Margin="0,3,0,0"
+                                                FontSize="20"
+                                                FontWeight="Bold"
+                                                Foreground="#0284C7"
+                                                Text="0.0 m" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border
+                                        Margin="3"
+                                        Padding="10"
+                                        Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="10">
+                                        <StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="Bold"
+                                                Foreground="#64748B"
+                                                Text="YER HIZI" />
+                                            <TextBlock
+                                                x:Name="LblSpeed"
+                                                Margin="0,3,0,0"
+                                                FontSize="20"
+                                                FontWeight="Bold"
+                                                Foreground="#0284C7"
+                                                Text="0.0 m/s" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border
+                                        Margin="3"
+                                        Padding="10"
+                                        Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="10">
+                                        <StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="Bold"
+                                                Foreground="#64748B"
+                                                Text="BATARYA" />
+                                            <TextBlock
+                                                x:Name="LblBattery"
+                                                Margin="0,3,0,0"
+                                                FontSize="18"
+                                                FontWeight="Bold"
+                                                Foreground="#D97706"
+                                                Text="-- %" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border
+                                        Margin="3"
+                                        Padding="10"
+                                        Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="10">
+                                        <StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="Bold"
+                                                Foreground="#64748B"
+                                                Text="UÇUŞ MODU" />
+                                            <TextBlock
+                                                x:Name="LblMode"
+                                                Margin="0,5,0,0"
+                                                FontSize="13"
+                                                FontWeight="Bold"
+                                                Foreground="#EF4444"
+                                                Text="BEKLENİYOR" />
+                                        </StackPanel>
+                                    </Border>
+                                </UniformGrid>
+
+                                <Border
+                                    Margin="3,10,3,3"
+                                    Padding="12"
+                                    Background="#F8FAFC"
+                                    BorderBrush="#CBD5E1"
+                                    BorderThickness="1.5"
+                                    CornerRadius="12">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,6">
+                                            <TextBlock
+                                                FontSize="12"
+                                                FontWeight="Bold"
+                                                Foreground="#4F46E5"
+                                                Text="📍 GOOGLE MAPS GPS" />
+                                            <TextBlock
+                                                HorizontalAlignment="Right"
+                                                FontSize="10"
+                                                FontWeight="Bold"
+                                                Foreground="#10B981"
+                                                Text="Canlı Konum" />
+                                        </Grid>
+
+                                        <UniformGrid Margin="0,2,0,8" Columns="2">
+                                            <Border
+                                                Margin="2"
+                                                Padding="6"
+                                                Background="#FFFFFF"
+                                                BorderBrush="#E2E8F0"
+                                                BorderThickness="1"
+                                                CornerRadius="8">
+                                                <StackPanel>
+                                                    <TextBlock
+                                                        FontSize="10"
+                                                        FontWeight="Bold"
+                                                        Foreground="#64748B"
+                                                        Text="Y (ENLEM / LAT)" />
+                                                    <TextBlock
+                                                        x:Name="LblGpsLat"
+                                                        Margin="0,2,0,0"
+                                                        FontSize="13"
+                                                        FontWeight="Bold"
+                                                        Foreground="#0F172A"
+                                                        Text="0.000000°" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border
+                                                Margin="2"
+                                                Padding="6"
+                                                Background="#FFFFFF"
+                                                BorderBrush="#E2E8F0"
+                                                BorderThickness="1"
+                                                CornerRadius="8">
+                                                <StackPanel>
+                                                    <TextBlock
+                                                        FontSize="10"
+                                                        FontWeight="Bold"
+                                                        Foreground="#64748B"
+                                                        Text="X (BOYLAM / LON)" />
+                                                    <TextBlock
+                                                        x:Name="LblGpsLon"
+                                                        Margin="0,2,0,0"
+                                                        FontSize="13"
+                                                        FontWeight="Bold"
+                                                        Foreground="#0F172A"
+                                                        Text="0.000000°" />
+                                                </StackPanel>
+                                            </Border>
+                                        </UniformGrid>
+
+                                        <!--  Google Maps'te Aç Butonu  -->
+                                        <Button
+                                            x:Name="BtnGoogleMaps"
+                                            Height="34"
+                                            Background="#0284C7"
+                                            Click="BtnGoogleMaps_Click"
+                                            Content="🗺️ Google Maps'te Göster"
+                                            Style="{StaticResource ModernButton}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!--  Güncellenmiş Klavye Rehberi (Shift/Ctrl ve Space Sabit Kalma)  -->
+                        <Border
+                            Padding="16"
+                            Background="#FFFFFF"
+                            CornerRadius="16"
+                            Effect="{StaticResource CardShadow}">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,8" Orientation="Horizontal">
+                                    <TextBlock
+                                        Margin="0,0,8,0"
+                                        FontSize="15"
+                                        Text="⌨️" />
+                                    <TextBlock
+                                        FontSize="14"
+                                        FontWeight="Bold"
+                                        Foreground="#4F46E5"
+                                        Text="Klavye Kısayolları" />
+                                </StackPanel>
+                                <TextBlock
+                                    Margin="0,2,0,2"
+                                    FontSize="12"
+                                    Foreground="#475569"
+                                    Text="• W / S : İleri / Geri (Pitch)" />
+                                <TextBlock
+                                    Margin="0,2,0,2"
+                                    FontSize="12"
+                                    Foreground="#475569"
+                                    Text="• A / D : Sola / Sağa Yatış (Roll)" />
+                                <TextBlock
+                                    Margin="0,2,0,2"
+                                    FontSize="12"
+                                    Foreground="#475569"
+                                    Text="• Q / E : Sola / Sağa Dönüş (Yaw)" />
+                                <TextBlock
+                                    Margin="0,2,0,2"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="#10B981"
+                                    Text="• Yukarı Ok : Gaz Arttır (Throttle ▲)" />
+                                <TextBlock
+                                    Margin="0,2,0,2"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="#EF4444"
+                                    Text="• Aşağı Ok : Gaz Azalt (Throttle ▼)" />
+                                <TextBlock
+                                    Margin="0,4,0,0"
+                                    FontSize="12"
+                                    FontWeight="Bold"
+                                    Foreground="#D97706"
+                                    Text="• SPACE : Olduğun Yerde Sabit Kal (Hover ⚓)" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!--  ORTA: MANUEL UÇUŞ KUMANDASI & D-PAD  -->
+                <Border
+                    Grid.Column="1"
+                    Margin="0,0,16,0"
+                    Padding="20"
+                    Background="#FFFFFF"
+                    CornerRadius="20"
+                    Effect="{StaticResource CardShadow}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel
+                            Grid.Row="0"
+                            Margin="0,0,0,15"
+                            HorizontalAlignment="Center"
+                            Orientation="Horizontal">
+                            <TextBlock
+                                Margin="0,0,8,0"
+                                FontSize="18"
+                                Text="🕹️" />
+                            <TextBlock
+                                FontSize="16"
+                                FontWeight="Bold"
+                                Foreground="#1E293B"
+                                Text="Manuel Uçuş Kumandası (RC Panel)" />
+                        </StackPanel>
+
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <!--  GAZ (THROTTLE) SLIDER  -->
+                            <Border
+                                Grid.Column="0"
+                                Padding="10"
+                                Background="#F8FAFC"
+                                BorderBrush="#E2E8F0"
+                                BorderThickness="1.5"
+                                CornerRadius="16">
+                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        FontSize="11"
+                                        FontWeight="Bold"
+                                        Foreground="#D97706"
+                                        Text="⚡ MOTOR" />
+                                    <TextBlock
+                                        x:Name="LblThrottleVal"
+                                        Margin="0,4,0,10"
+                                        HorizontalAlignment="Center"
+                                        FontSize="20"
+                                        FontWeight="Bold"
+                                        Foreground="#0F172A"
+                                        Text="%0" />
+
+                                    <Slider
+                                        x:Name="SliderThrottle"
+                                        Height="220"
+                                        Cursor="Hand"
+                                        LargeChange="100"
+                                        Maximum="1000"
+                                        Minimum="0"
+                                        Orientation="Vertical"
+                                        SmallChange="50"
+                                        TickFrequency="100"
+                                        TickPlacement="Both"
+                                        ValueChanged="SliderThrottle_ValueChanged"
+                                        Value="0" />
+
+                                    <TextBlock
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Center"
+                                        FontSize="10"
+                                        FontWeight="SemiBold"
+                                        Foreground="#94A3B8"
+                                        Text="GAZ (Z)" />
+                                </StackPanel>
+                            </Border>
+
+                            <!--  D-PAD VE DÖNÜŞ BUTONLARI  -->
+                            <Grid Grid.Column="1" Margin="20,0,0,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <!--  YAW BUTONLARI  -->
+                                <StackPanel
+                                    Grid.Row="0"
+                                    Margin="0,0,0,20"
+                                    HorizontalAlignment="Center"
+                                    Orientation="Horizontal">
+                                    <Button
+                                        x:Name="qtusu"
+                                        Width="120"
+                                        Height="40"
+                                        Margin="0,0,10,0"
+                                        Content="⟲ Sola Dön (Q)"
+                                        MouseLeave="BtnStick_MouseUp"
+                                        PreviewMouseDown="BtnYawLeft_MouseDown"
+                                        PreviewMouseUp="BtnStick_MouseUp"
+                                        Style="{StaticResource SecondaryButton}" />
+                                    <Button
+                                        x:Name="etusu"
+                                        Width="120"
+                                        Height="40"
+                                        Content="⟳ Sağa Dön (E)"
+                                        MouseLeave="BtnStick_MouseUp"
+                                        PreviewMouseDown="BtnYawRight_MouseDown"
+                                        PreviewMouseUp="BtnStick_MouseUp"
+                                        Style="{StaticResource SecondaryButton}" />
+                                </StackPanel>
+
+                                <!--  3x3 YÖN MATRİSİ  -->
+                                <Grid
+                                    Grid.Row="1"
+                                    Width="240"
+                                    Height="240"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="*" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!--  İleri (W)  -->
+                                    <Button
+                                        x:Name="wtusu"
+                                        Grid.Row="0"
+                                        Grid.Column="1"
+                                        Margin="3"
+                                        Background="#4F46E5"
+                                        Content="▲ İLERİ (W)"
+                                        FontSize="13"
+                                        MouseLeave="BtnStick_MouseUp"
+                                        PreviewMouseDown="BtnForward_MouseDown"
+                                        PreviewMouseUp="BtnStick_MouseUp"
+                                        Style="{StaticResource ModernButton}" />
+
+                                    <!--  Sol (A)  -->
+                                    <Button
+                                        x:Name="atusu"
+                                        Grid.Row="1"
+                                        Grid.Column="0"
+                                        Margin="3"
+                                        Background="#4F46E5"
+                                        Content="◄ SOL (A)"
+                                        FontSize="13"
+                                        MouseLeave="BtnStick_MouseUp"
+                                        PreviewMouseDown="BtnLeft_MouseDown"
+                                        PreviewMouseUp="BtnStick_MouseUp"
+                                        Style="{StaticResource ModernButton}" />
+
+                                    <!--  Ortadaki Akıllı Sabit Kalma Butonu (Space / Hover)  -->
+                                    <Button
+                                        x:Name="spacetusu"
+                                        Grid.Row="1"
+                                        Grid.ColumnSpan="3"
+                                        Margin="77,3,77,3"
+                                        Click="BtnHover_Click"
+                                        Content="⚓ SABİT"
+                                        FontSize="10"
+                                        FontWeight="Bold"
+                                        Foreground="#6366F1"
+                                        Style="{StaticResource SecondaryButton}" />
+
+                                    <!--  Sağ (D)  -->
+                                    <Button
+                                        x:Name="dtusu"
+                                        Grid.Row="1"
+                                        Grid.Column="2"
+                                        Margin="3"
+                                        Background="#4F46E5"
+                                        Content="SAĞ (D) ►"
+                                        FontSize="13"
+                                        MouseLeave="BtnStick_MouseUp"
+                                        PreviewMouseDown="BtnRight_MouseDown"
+                                        PreviewMouseUp="BtnStick_MouseUp"
+                                        Style="{StaticResource ModernButton}" />
+
+                                    <!--  Geri (S)  -->
+                                    <Button
+                                        x:Name="stusu"
+                                        Grid.Row="2"
+                                        Grid.Column="1"
+                                        Margin="3"
+                                        Background="#4F46E5"
+                                        Content="▼ GERİ (S)"
+                                        FontSize="13"
+                                        MouseLeave="BtnStick_MouseUp"
+                                        PreviewMouseDown="BtnBackward_MouseDown"
+                                        PreviewMouseUp="BtnStick_MouseUp"
+                                        Style="{StaticResource ModernButton}" />
+                                </Grid>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+
+                <!--  SAĞ: OTONOM KOMUTLAR  -->
+                <Border
+                    Grid.Column="2"
+                    Padding="20"
+                    Background="#FFFFFF"
+                    CornerRadius="20"
+                    Effect="{StaticResource CardShadow}">
+                    <StackPanel>
+                        <StackPanel Margin="0,0,0,16" Orientation="Horizontal">
+                            <TextBlock
+                                Margin="0,0,8,0"
+                                FontSize="16"
+                                Text="🚀" />
+                            <TextBlock
+                                FontSize="15"
+                                FontWeight="Bold"
+                                Foreground="#1E293B"
+                                Text="Otonom Komutlar" />
+                        </StackPanel>
+
+                        <Button
+                            x:Name="BtnArm"
+                            Height="44"
+                            Margin="0,0,0,8"
+                            Background="#8B5CF6"
+                            Click="BtnArm_Click"
+                            Content="⚡ ARM ET (MOTORLARI AÇ)"
+                            Style="{StaticResource ModernButton}" />
+
+                        <Button
+                            x:Name="BtnDisarm"
+                            Height="38"
+                            Margin="0,0,0,16"
+                            Background="#64748B"
+                            Click="BtnDisarm_Click"
+                            Content="🛑 DISARM (MOTORLARI DURDUR)"
+                            Style="{StaticResource ModernButton}" />
+
+                        <Separator Margin="0,0,0,16" Background="#E2E8F0" />
+
+                        <Button
+                            x:Name="BtnTakeoff"
+                            Height="42"
+                            Margin="0,0,0,10"
+                            Background="#10B981"
+                            Click="BtnTakeoff_Click"
+                            Content="🛫 Otomatik Kalkış (5m)"
+                            Style="{StaticResource ModernButton}" />
+
+                        <Button
+                            x:Name="BtnRTL"
+                            Height="42"
+                            Margin="0,0,0,10"
+                            Background="#F59E0B"
+                            Click="BtnRTL_Click"
+                            Content="🏠 Eve Dönüş (RTL Modu)"
+                            Style="{StaticResource ModernButton}" />
+
+                        <Button
+                            x:Name="BtnLand"
+                            Height="42"
+                            Background="#EF4444"
+                            Click="BtnLand_Click"
+                            Content="🛬 Otomatik İniş Yap (LAND)"
+                            Style="{StaticResource ModernButton}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

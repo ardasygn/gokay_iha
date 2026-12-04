@@ -1,0 +1,27 @@
+# ==============================================================================
+# GÖKAY İHA TAKIMI - Proje Bağımlılıkları ve Gereksinimleri (requirements.txt)
+# 28 kg MTOW Taşıyıcı İHA + 8 kg 4x4 İKA Otonomi ve Yer Kontrol İstasyonu
+# ==============================================================================
+
+# 1. Otopilot ve MAVLink Haberleşme Protokolü (Pixhawk 6C / ArduPilot SITL)
+pymavlink>=2.4.40
+
+# 2. Sayısal Hesaplama, Vektör/Matris Matematiği ve Centroid TF (Tek Nokta Referansı)
+numpy>=1.26.0
+
+# 3. Görüntü İşleme, Kamera Akışı ve YOLOv8 ONNX Çıkarım Motoru (cv2.dnn)
+opencv-python>=4.8.0.76
+
+# 4. Dokümantasyon ve PDF Ayrıştırma
+pypdf>=4.0.0
+
+# 5. Sistem Performans ve Kaynak İzleme (CPU, RAM)
+psutil>=5.9.0
+
+# 6. Çok Süreçli ZeroMQ Haberleşme ve MsgPack Serileştirme (pickle kullanılmaz)
+pyzmq>=25.1.0
+msgpack>=1.0.7
+
+# 7. Opsiyonel: SQL Kara Kutu İleri Analiz & Pandas/pandasql Desteği
+pandas>=2.0.0
+# pandasql>=0.7.3  # İsteğe bağlı: SQLite loglarını SQL sözdizimiyle sorgulamak için

@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Gökay İHA Canlı Harita Takibi</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #0A0F1D;
+            color: #E2E8F0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        #map {
+            width: 100%;
+            height: 100%;
+            background-color: #0A0F1D;
+        }
+
+        /* Yükleme ve Hata Bildirim Katmanı */
+        #overlay {
+            position: absolute;
+            top: 12px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            background: rgba(15, 23, 42, 0.88);
+            border: 1px solid #1E293B;
+            color: #94A3B8;
+            padding: 6px 14px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.5px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            pointer-events: none;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+            transition: all 0.25s ease;
+        }
+        #overlay.hidden { display: none; }
+        #overlay .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: #00E5FF;
+            box-shadow: 0 0 8px #00E5FF;
+            animation: pulse 1.5s infinite;
+        }
+        #overlay.error {
+            border-color: #EF4444;
+            color: #F87171;
+        }
+        #overlay.error .dot {
+            background-color: #EF4444;
+            box-shadow: 0 0 8px #EF4444;
+            animation: none;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.85); }
+        }
+
+        /* Drone Gelişmiş Marker İkonu */
+        .drone-marker-container {
+            position: relative;
+            width: 48px;
+            height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            user-select: none;
+        }
+        .drone-marker-rotator {
+            width: 44px;
+            height: 44px;
+            transition: transform 0.18s cubic-bezier(0.2, 0.0, 0.2, 1);
+            transform-origin: center center;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            filter: drop-shadow(0 0 6px rgba(0, 229, 255, 0.75));
+        }
+        .drone-svg {
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Kokpit Stili InfoWindow */
+        .gm-style .gm-style-iw-c {
+            background-color: #162032 !important;
+            border: 1px solid #1E293B !important;
+            border-radius: 12px !important;
+            padding: 10px 14px !important;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6) !important;
+            max-width: 260px !important;
+        }
+        .gm-style .gm-style-iw-d {
+            overflow: hidden !important;
+            color: #E2E8F0 !important;
+        }
+        .gm-style .gm-style-iw-tc::after {
+            background-color: #162032 !important;
+        }
+        .gm-ui-hover-effect {
+            filter: invert(1);
+        }
+        .drone-info-card {
+            font-size: 11px;
+            line-height: 1.5;
+        }
+        .drone-info-title {
+            font-size: 12px;
+            font-weight: 700;
+            color: #00E5FF;
+            margin-bottom: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #1E293B;
+            padding-bottom: 4px;
+        }
+        .drone-info-row {
+            display: flex;
+            justify-content: space-between;
+            margin: 2px 0;
+            color: #94A3B8;
+        }
+        .drone-info-val {
+            font-weight: 600;
+            color: #F8FAFC;
+        }
+
+        /* API Anahtarı Bekleme Bilgilendirmesi */
+        .no-key-container {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 5;
+            text-align: center;
+            pointer-events: none;
+        }
+        .no-key-card {
+            background: rgba(15, 23, 42, 0.94);
+            border: 1px solid #1E293B;
+            border-radius: 16px;
+            padding: 24px 32px;
+            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+    </style>
+</head>
+<body>
+    <div id="overlay" class="hidden">
+        <span class="dot"></span>
+        <span id="overlayText">Harita yükleniyor...</span>
+    </div>
+
+    <div id="noKeyNotice" class="no-key-container">
+        <div class="no-key-card">
+            <div style="font-size: 36px; margin-bottom: 8px;">🗺️</div>
+            <div style="font-weight: 700; font-size: 14px; color: #00E5FF; margin-bottom: 6px;">GOOGLE HARİTA BEKLEMEDE</div>
+            <div style="font-size: 11px; color: #94A3B8; max-width: 340px; line-height: 1.6;">
+                Yukarıdaki yapılandırma panelinden Google Maps API anahtarınızı girip <b style="color: #10B981;">"Kaydet ve Başlat"</b> butonuna basınız.
+            </div>
+        </div>
+    </div>
+
+    <div id="map"></div>
+
+    <script>
+        (function () {
+            'use strict';
+
+            var stateFlags = 16; // Bitmask: 1=Ready, 2=Follow, 4=AuthError, 8=LoadError, 16=Loading
+            var isFollow = true;
+            var isReady = false;
+            var hasAuthError = false;
+            var hasLoadError = false;
+
+            var map = null;
+            var marker = null;
+            var rotator = null;
+            var polyline = null;
+            var infoWindow = null;
+            var latestPos = null;
+            var isInfoOpen = false;
+
+            var hasCenteredDrone = false;
+
+            // Google Maps kimlik doğrulama hatasını global olarak yakala
+            window.gm_authFailure = function () {
+                hasAuthError = true;
+                stateFlags |= 4;
+                window.__lastError = 'Google Maps API anahtarı geçersiz veya yetkisiz.';
+                showOverlay(window.__lastError, true);
+            };
+
+            function updateStateFlags() {
+                var flags = 0;
+                if (isReady) flags |= 1;
+                if (isFollow) flags |= 2;
+                if (hasAuthError) flags |= 4;
+                if (hasLoadError) flags |= 8;
+                if (!isReady && !hasAuthError && !hasLoadError) flags |= 16;
+                stateFlags = flags;
+            }
+
+            function showOverlay(text, isError) {
+                var el = document.getElementById('overlay');
+                var txt = document.getElementById('overlayText');
+                if (!el || !txt) return;
+                txt.textContent = text;
+                if (isError) {
+                    el.classList.add('error');
+                } else {
+                    el.classList.remove('error');
+                }
+                el.classList.remove('hidden');
+            }
+
+            function hideOverlay() {
+                var el = document.getElementById('overlay');
+                if (el) el.classList.add('hidden');
+            }
+
+            function safeB64Decode(b64) {
+                try {
+                    var str = atob(b64);
+                    var bytes = new Uint8Array(str.length);
+                    for (var i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i);
+                    return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+                } catch (e) {
+                    return null;
+                }
+            }
+
+            // Drone SVG Elementi
+            function createDroneElement() {
+                var container = document.createElement('div');
+                container.className = 'drone-marker-container';
+
+                rotator = document.createElement('div');
+                rotator.className = 'drone-marker-rotator';
+
+                // Yön göstergeli fütüristik quadcopter SVG
+                rotator.innerHTML =
+                    '<svg class="drone-svg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+                    '  <circle cx="32" cy="32" r="28" stroke="#00E5FF" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.45"/>' +
+                    '  <line x1="16" y1="16" x2="48" y2="48" stroke="#00E5FF" stroke-width="3" stroke-linecap="round"/>' +
+                    '  <line x1="48" y1="16" x2="16" y2="48" stroke="#00E5FF" stroke-width="3" stroke-linecap="round"/>' +
+                    '  <!-- Rotorlar (4x) -->' +
+                    '  <circle cx="16" cy="16" r="7" stroke="#10B981" stroke-width="2" fill="#0A0F1D"/>' +
+                    '  <circle cx="48" cy="16" r="7" stroke="#10B981" stroke-width="2" fill="#0A0F1D"/>' +
+                    '  <circle cx="16" cy="48" r="7" stroke="#00E5FF" stroke-width="2" fill="#0A0F1D"/>' +
+                    '  <circle cx="48" cy="48" r="7" stroke="#00E5FF" stroke-width="2" fill="#0A0F1D"/>' +
+                    '  <!-- Gövde -->' +
+                    '  <rect x="24" y="24" width="16" height="16" rx="4" fill="#0F172A" stroke="#00E5FF" stroke-width="2"/>' +
+                    '  <circle cx="32" cy="32" r="3.5" fill="#10B981"/>' +
+                    '  <!-- Yön Oku (İleri - Heading) -->' +
+                    '  <polygon points="32,8 26,20 38,20" fill="#00E5FF"/>' +
+                    '</svg>';
+
+                container.appendChild(rotator);
+                return container;
+            }
+
+            function buildInfoCardContent(p) {
+                var root = document.createElement('div');
+                root.className = 'drone-info-card';
+
+                var title = document.createElement('div');
+                title.className = 'drone-info-title';
+                var titleText = document.createElement('span');
+                titleText.textContent = 'GÖKAY İHA (PIXHAWK)';
+                var modeBadge = document.createElement('span');
+                modeBadge.style.color = '#10B981';
+                modeBadge.textContent = p.mode || 'STANDBY';
+                title.appendChild(titleText);
+                title.appendChild(modeBadge);
+                root.appendChild(title);
+
+                var items = [
+                    ['İrtifa', (p.alt != null ? p.alt.toFixed(1) : '0.0') + ' m'],
+                    ['Yer Hızı', (p.spd != null ? p.spd.toFixed(1) : '0.0') + ' m/s (' + ((p.spd || 0) * 3.6).toFixed(1) + ' km/h)'],
+                    ['Heading', (p.hdg != null ? p.hdg.toFixed(0) : '0') + '°'],
+                    ['Batarya', (p.bat != null ? p.bat : '--') + ' %'],
+                    ['Konum', (p.lat != null ? p.lat.toFixed(5) : '0') + ', ' + (p.lon != null ? p.lon.toFixed(5) : '0')]
+                ];
+
+                for (var i = 0; i < items.length; i++) {
+                    var row = document.createElement('div');
+                    row.className = 'drone-info-row';
+                    var label = document.createElement('span');
+                    label.textContent = items[i][0];
+                    var val = document.createElement('span');
+                    val.className = 'drone-info-val';
+                    val.textContent = items[i][1];
+                    row.appendChild(label);
+                    row.appendChild(val);
+                    root.appendChild(row);
+                }
+
+                return root;
+            }
+
+            // Google Maps JS Yükleyici
+            function loadMapsScript(apiKey, callback) {
+                if (window.google && window.google.maps) {
+                    callback();
+                    return;
+                }
+                var script = document.createElement('script');
+                script.async = true;
+                script.defer = true;
+                script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(apiKey) + '&v=weekly&loading=async&libraries=maps,marker';
+                script.onload = function () {
+                    callback();
+                };
+                script.onerror = function () {
+                    hasLoadError = true;
+                    stateFlags |= 8;
+                    showOverlay('Google Maps yüklenemedi. Ağ bağlantısını kontrol edin.', true);
+                };
+                document.head.appendChild(script);
+            }
+
+            // Public API (window.gokayMap)
+            window.gokayMap = {
+                init: function (b64Config) {
+                    var cfg = safeB64Decode(b64Config);
+                    if (!cfg || !cfg.key) {
+                        hasAuthError = true;
+                        showOverlay('API Anahtarı bulunamadı.', true);
+                        return -1;
+                    }
+
+                    showOverlay('Google Maps yükleniyor...', false);
+
+                    loadMapsScript(cfg.key, async function () {
+                        try {
+                            var notice = document.getElementById('noKeyNotice');
+                            if (notice) notice.style.display = 'none';
+
+                            var mapsLib = (window.google && window.google.maps && window.google.maps.importLibrary)
+                                ? await google.maps.importLibrary('maps')
+                                : (window.google ? window.google.maps : null);
+                            var markerLib = (window.google && window.google.maps && window.google.maps.importLibrary)
+                                ? await google.maps.importLibrary('marker')
+                                : null;
+
+                            var initialCenter = { lat: 39.925533, lng: 32.866287 }; // Varsayılan geçici merkez
+                            if (latestPos && latestPos.lat && latestPos.lon) {
+                                initialCenter = { lat: latestPos.lat, lng: latestPos.lon };
+                            }
+
+                            var mapOptions = {
+                                center: initialCenter,
+                                zoom: 16,
+                                mapTypeId: 'roadmap',
+                                disableDefaultUI: false,
+                                zoomControl: true,
+                                mapTypeControl: false,
+                                streetViewControl: false,
+                                rotateControl: true,
+                                fullscreenControl: false
+                            };
+
+                            if (cfg.mapId && cfg.mapId.trim() !== '') {
+                                mapOptions.mapId = cfg.mapId.trim();
+                            }
+
+                            var MapClass = (mapsLib && mapsLib.Map) || (window.google && window.google.maps && window.google.maps.Map);
+                            if (!MapClass) {
+                                throw new Error('Google Maps Map sınıfı yüklenemedi.');
+                            }
+
+                            map = new MapClass(document.getElementById('map'), mapOptions);
+
+                            // KULLANICI HARİTAYI SÜRÜKLEDİĞİNDE TAKİP MODUNU OTOMATİK KAPAT
+                            map.addListener('dragstart', function () {
+                                isFollow = false;
+                                updateStateFlags();
+                            });
+
+                            // Gelişmiş Marker veya Standart Marker Fallback
+                            var isAdvanced = false;
+                            if (markerLib && markerLib.AdvancedMarkerElement && mapOptions.mapId) {
+                                try {
+                                    var markerElement = createDroneElement();
+                                    marker = new markerLib.AdvancedMarkerElement({
+                                        map: map,
+                                        position: initialCenter,
+                                        content: markerElement,
+                                        title: 'Gökay İHA'
+                                    });
+                                    isAdvanced = true;
+                                } catch (eAdv) {
+                                    console.warn('AdvancedMarkerElement başlatılamadı, standart markere geçiliyor:', eAdv);
+                                }
+                            }
+
+                            if (!isAdvanced && window.google && window.google.maps && window.google.maps.Marker) {
+                                marker = new google.maps.Marker({
+                                    map: map,
+                                    position: initialCenter,
+                                    title: 'Gökay İHA',
+                                    icon: {
+                                        path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                                        scale: 7,
+                                        fillColor: '#00E5FF',
+                                        fillOpacity: 1,
+                                        strokeColor: '#0A0F1D',
+                                        strokeWeight: 2,
+                                        rotation: 0
+                                    }
+                                });
+                            }
+
+                            infoWindow = new ((mapsLib && mapsLib.InfoWindow) || google.maps.InfoWindow)({
+                                disableAutoPan: true
+                            });
+
+                            function onMarkerClick() {
+                                if (!isInfoOpen && latestPos) {
+                                    infoWindow.setContent(buildInfoCardContent(latestPos));
+                                    infoWindow.open({
+                                        anchor: marker,
+                                        map: map
+                                    });
+                                    isInfoOpen = true;
+                                } else {
+                                    infoWindow.close();
+                                    isInfoOpen = false;
+                                }
+                            }
+
+                            if (marker && marker.addListener) {
+                                marker.addListener('click', onMarkerClick);
+                            }
+
+                            infoWindow.addListener('closeclick', function () {
+                                isInfoOpen = false;
+                            });
+
+                            // Uçuş İzi (Polyline)
+                            var PolylineClass = (mapsLib && mapsLib.Polyline) || (window.google && window.google.maps && window.google.maps.Polyline);
+                            if (PolylineClass) {
+                                polyline = new PolylineClass({
+                                    map: map,
+                                    path: [],
+                                    strokeColor: '#00E5FF',
+                                    strokeOpacity: 0.85,
+                                    strokeWeight: 3,
+                                    geodesic: true
+                                });
+                            }
+
+                            isReady = true;
+                            hasLoadError = false;
+                            window.__lastError = '';
+                            updateStateFlags();
+
+                            if (latestPos) {
+                                hideOverlay();
+                                map.panTo({ lat: latestPos.lat, lng: latestPos.lon });
+                            } else {
+                                showOverlay('GPS konumu bekleniyor...', false);
+                            }
+                            return 1;
+                        } catch (err) {
+                            hasLoadError = true;
+                            window.__lastError = err ? (err.message || String(err)) : 'Bilinmeyen başlatma hatası';
+                            updateStateFlags();
+                            showOverlay('Harita başlatma hatası: ' + window.__lastError, true);
+                            return -1;
+                        }
+                    });
+
+                    return 0;
+                },
+
+                update: function (b64Data) {
+                    var data = safeB64Decode(b64Data);
+                    if (!data) return -1;
+
+                    // 1. Konum ve Marker Güncellemesi
+                    if (data.pos) {
+                        var p = data.pos;
+                        latestPos = p;
+                        var latLng = { lat: p.lat, lng: p.lon };
+
+                        if (isReady && map) {
+                            if (!hasCenteredDrone) {
+                                map.setCenter(latLng);
+                                map.setZoom(18);
+                                hasCenteredDrone = true;
+                            }
+
+                            if (marker) {
+                                if ('position' in marker && !marker.setPosition) {
+                                    marker.position = latLng;
+                                } else if (marker.setPosition) {
+                                    marker.setPosition(latLng);
+                                    if (p.hdg != null && window.google && window.google.maps) {
+                                        marker.setIcon({
+                                            path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                                            scale: 7,
+                                            fillColor: '#00E5FF',
+                                            fillOpacity: 1,
+                                            strokeColor: '#0A0F1D',
+                                            strokeWeight: 2,
+                                            rotation: p.hdg || 0
+                                        });
+                                    }
+                                }
+
+                                if (rotator && p.hdg != null) {
+                                    var mapHeading = (map && map.getHeading) ? (map.getHeading() || 0) : 0;
+                                    var rot = p.hdg - mapHeading;
+                                    rotator.style.transform = 'rotate(' + rot + 'deg)';
+                                }
+
+                                if (isInfoOpen && infoWindow) {
+                                    infoWindow.setContent(buildInfoCardContent(p));
+                                }
+                            }
+
+                            if (isFollow) {
+                                map.panTo(latLng);
+                            }
+
+                            hideOverlay();
+                        }
+                    }
+
+                    // 2. Uçuş İzi (Polyline) Güncellemesi
+                    if (data.track && isReady && polyline) {
+                        var path = polyline.getPath();
+                        if (data.full) {
+                            path.clear();
+                            for (var i = 0; i < data.track.length; i++) {
+                                path.push(new google.maps.LatLng(data.track[i][0], data.track[i][1]));
+                            }
+                        } else {
+                            for (var j = 0; j < data.track.length; j++) {
+                                path.push(new google.maps.LatLng(data.track[j][0], data.track[j][1]));
+                            }
+                        }
+                    }
+
+                    return isReady ? 1 : 0;
+                },
+
+                setFollow: function (follow) {
+                    isFollow = !!follow;
+                    updateStateFlags();
+                    if (isFollow && latestPos && map) {
+                        map.panTo({ lat: latestPos.lat, lng: latestPos.lon });
+                    }
+                    return isFollow ? 1 : 0;
+                },
+
+                setMapType: function (type) {
+                    if (map && map.setMapTypeId) {
+                        map.setMapTypeId(type);
+                        return 1;
+                    }
+                    return 0;
+                },
+
+                state: function () {
+                    updateStateFlags();
+                    return stateFlags;
+                },
+
+                lastError: function () {
+                    return window.__lastError || '';
+                }
+            };
+        })();
+    </script>
+</body>
+</html>

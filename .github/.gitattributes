@@ -1,0 +1,32 @@
+# Auto-detect text files and perform line-ending normalization
+* text=auto
+
+# Text files line-ending conventions
+*.cs text eol=crlf
+*.xaml text eol=crlf
+*.csproj text eol=crlf
+*.slnx text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.py text eol=lf
+*.sh text eol=lf
+*.md text
+*.txt text
+*.json text
+*.xml text
+*.html text
+
+# Binary files - prevent any line-ending conversions
+*.bin binary
+*.param binary
+*.onnx binary
+*.pt binary
+*.exe binary
+*.dll binary
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.ttf binary
+*.traineddata binary
