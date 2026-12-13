@@ -10,14 +10,29 @@
             width: 100%;
             height: 100%;
             overflow: hidden;
-            background-color: #0A0F1D;
+            background-color: #070D1A;
             color: #E2E8F0;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         }
         #map {
             width: 100%;
             height: 100%;
-            background-color: #0A0F1D;
+            background-color: #070D1A;
+        }
+        #offlineCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: none;
+            background-color: #070D1A;
+            cursor: grab;
+            touch-action: none;
+            z-index: 2;
+        }
+        #offlineCanvas:active {
+            cursor: grabbing;
         }
 
         /* Yükleme ve Hata Bildirim Katmanı */
@@ -135,73 +150,63 @@
             font-weight: 600;
             color: #F8FAFC;
         }
-
-        /* API Anahtarı Bekleme Bilgilendirmesi */
-        .no-key-container {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            z-index: 5;
-            text-align: center;
-            pointer-events: none;
-        }
-        .no-key-card {
-            background: rgba(15, 23, 42, 0.94);
-            border: 1px solid #1E293B;
-            border-radius: 16px;
-            padding: 24px 32px;
-            box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-        }
     </style>
 </head>
 <body>
     <div id="overlay" class="hidden">
         <span class="dot"></span>
-        <span id="overlayText">Harita yükleniyor...</span>
-    </div>
-
-    <div id="noKeyNotice" class="no-key-container">
-        <div class="no-key-card">
-            <div style="font-size: 36px; margin-bottom: 8px;">🗺️</div>
-            <div style="font-weight: 700; font-size: 14px; color: #00E5FF; margin-bottom: 6px;">GOOGLE HARİTA BEKLEMEDE</div>
-            <div style="font-size: 11px; color: #94A3B8; max-width: 340px; line-height: 1.6;">
-                Yukarıdaki yapılandırma panelinden Google Maps API anahtarınızı girip <b style="color: #10B981;">"Kaydet ve Başlat"</b> butonuna basınız.
-            </div>
-        </div>
+        <span id="overlayText">Harita hazırlanıyor...</span>
     </div>
 
     <div id="map"></div>
+    <canvas id="offlineCanvas"></canvas>
 
     <script>
         (function () {
             'use strict';
 
-            var stateFlags = 16; // Bitmask: 1=Ready, 2=Follow, 4=AuthError, 8=LoadError, 16=Loading
+            var GEOFENCE_RADIUS_M = 120.0;
+            var EARTH_RADIUS_M = 6371000.0;
+
+            var stateFlags = 16; // Bitmask: 1=Ready, 2=Follow, 4=AuthError, 8=LoadError, 16=Loading, 32=OfflineMode
             var isFollow = true;
             var isReady = false;
             var hasAuthError = false;
             var hasLoadError = false;
+            var isOfflineMode = false;
 
+            var currentCfg = { key: '', mapId: '' };
             var map = null;
             var marker = null;
+            var homeMarker = null;
+            var geofenceCircle = null;
             var rotator = null;
             var polyline = null;
             var infoWindow = null;
+
             var latestPos = null;
+            var homePos = null;
+            var trackHistory = [];
             var isInfoOpen = false;
-
             var hasCenteredDrone = false;
+            var mapsLoadTimeout = null;
+            var mapsScriptRequested = false;
 
-            // Google Maps kimlik doğrulama hatasını global olarak yakala
+            // Çevrimdışı taktik canvas kamera durumu (yerel metre cinsinden merkez)
+            var canvas = document.getElementById('offlineCanvas');
+            var ctx = canvas ? canvas.getContext('2d') : null;
+            var camCenterX = 0; // Doğu (+m)
+            var camCenterY = 0; // Kuzey (+m)
+            var pxPerMeter = 2.0; // Varsayılan ölçek (~120m yarıçap ekrana rahat sığar)
+            var isDraggingCanvas = false;
+            var dragLastX = 0;
+            var dragLastY = 0;
+
+            // Google Maps kimlik doğrulama hatasını global olarak yakala -> otomatik çevrimdışı moda düş
             window.gm_authFailure = function () {
                 hasAuthError = true;
-                stateFlags |= 4;
-                window.__lastError = 'Google Maps API anahtarı geçersiz veya yetkisiz.';
-                showOverlay(window.__lastError, true);
+                window.__lastError = 'Google Maps API anahtarı yetkisiz; çevrimdışı taktik haritaya geçildi.';
+                activateOfflineMode('API Yetkisiz — Çevrimdışı Taktik Mod');
             };
 
             function updateStateFlags() {
@@ -211,6 +216,7 @@
                 if (hasAuthError) flags |= 4;
                 if (hasLoadError) flags |= 8;
                 if (!isReady && !hasAuthError && !hasLoadError) flags |= 16;
+                if (isOfflineMode) flags |= 32;
                 stateFlags = flags;
             }
 
@@ -243,7 +249,378 @@
                 }
             }
 
-            // Drone SVG Elementi
+            function latLonToMeters(lat, lon, ref) {
+                if (!ref) return { x: 0, y: 0 };
+                var lat1 = ref.lat * Math.PI / 180.0;
+                var lat2 = lat * Math.PI / 180.0;
+                var dLat = (lat - ref.lat) * Math.PI / 180.0;
+                var dLon = (lon - ref.lon) * Math.PI / 180.0;
+                var x = dLon * Math.cos((lat1 + lat2) * 0.5) * EARTH_RADIUS_M;
+                var y = dLat * EARTH_RADIUS_M;
+                return { x: x, y: y };
+            }
+
+            function distanceMeters(lat1, lon1, lat2, lon2) {
+                var m = latLonToMeters(lat2, lon2, { lat: lat1, lon: lon1 });
+                return Math.sqrt(m.x * m.x + m.y * m.y);
+            }
+
+            function ensureHomePosition() {
+                if (homePos) return;
+                if (trackHistory.length > 0) {
+                    homePos = { lat: trackHistory[0][0], lon: trackHistory[0][1] };
+                } else if (latestPos && typeof latestPos.lat === 'number' && typeof latestPos.lon === 'number') {
+                    homePos = { lat: latestPos.lat, lon: latestPos.lon };
+                }
+            }
+
+            // ================= ÇEVRİMDIŞI TAKTİK CANVAS HARİTA =================
+
+            function resizeCanvas() {
+                if (!canvas) return;
+                var dpr = window.devicePixelRatio || 1;
+                var w = window.innerWidth || document.documentElement.clientWidth || 800;
+                var h = window.innerHeight || document.documentElement.clientHeight || 600;
+                canvas.width = Math.max(1, Math.floor(w * dpr));
+                canvas.height = Math.max(1, Math.floor(h * dpr));
+                if (ctx) {
+                    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                }
+            }
+
+            function getGridStepMeters(ppm) {
+                var targetPx = 70;
+                var rawMeters = targetPx / ppm;
+                var steps = [5, 10, 20, 25, 50, 100, 200, 500, 1000];
+                for (var i = 0; i < steps.length; i++) {
+                    if (steps[i] >= rawMeters) return steps[i];
+                }
+                return 1000;
+            }
+
+            function renderOfflineCanvas() {
+                if (!isOfflineMode || !canvas || !ctx) return;
+
+                var w = window.innerWidth || document.documentElement.clientWidth || 800;
+                var h = window.innerHeight || document.documentElement.clientHeight || 600;
+                if (canvas.width === 0 || canvas.height === 0) resizeCanvas();
+
+                var cx = w * 0.5;
+                var cy = h * 0.5;
+
+                // Yardımcı: Yerel metre (mx=Doğu, my=Kuzey) -> ekran pikseli
+                function toScreen(mx, my) {
+                    return {
+                        x: cx + (mx - camCenterX) * pxPerMeter,
+                        y: cy - (my - camCenterY) * pxPerMeter
+                    };
+                }
+
+                // 1. Arka plan
+                ctx.fillStyle = '#070D1A';
+                ctx.fillRect(0, 0, w, h);
+
+                // 2. Taktik Metre Izgarası
+                var stepM = getGridStepMeters(pxPerMeter);
+                var halfW_m = (w * 0.5) / pxPerMeter;
+                var halfH_m = (h * 0.5) / pxPerMeter;
+                var minX = Math.floor((camCenterX - halfW_m) / stepM) * stepM;
+                var maxX = Math.ceil((camCenterX + halfW_m) / stepM) * stepM;
+                var minY = Math.floor((camCenterY - halfH_m) / stepM) * stepM;
+                var maxY = Math.ceil((camCenterY + halfH_m) / stepM) * stepM;
+
+                ctx.lineWidth = 1;
+                ctx.font = '10px monospace';
+
+                for (var gx = minX; gx <= maxX; gx += stepM) {
+                    var sx = toScreen(gx, 0).x;
+                    var isAxisX = Math.abs(gx) < 0.001;
+                    ctx.strokeStyle = isAxisX ? 'rgba(56, 189, 248, 0.28)' : 'rgba(30, 41, 59, 0.75)';
+                    ctx.beginPath();
+                    ctx.moveTo(sx, 0);
+                    ctx.lineTo(sx, h);
+                    ctx.stroke();
+
+                    if (gx !== 0) {
+                        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+                        ctx.fillText((gx > 0 ? '+' : '') + gx + 'm', sx + 3, cy - 4);
+                    }
+                }
+
+                for (var gy = minY; gy <= maxY; gy += stepM) {
+                    var sy = toScreen(0, gy).y;
+                    var isAxisY = Math.abs(gy) < 0.001;
+                    ctx.strokeStyle = isAxisY ? 'rgba(56, 189, 248, 0.28)' : 'rgba(30, 41, 59, 0.75)';
+                    ctx.beginPath();
+                    ctx.moveTo(0, sy);
+                    ctx.lineTo(w, sy);
+                    ctx.stroke();
+
+                    if (gy !== 0) {
+                        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+                        ctx.fillText((gy > 0 ? '+' : '') + gy + 'm', cx + 4, sy - 3);
+                    }
+                }
+
+                // Drone ile Home arası mesafe hesabı
+                var droneMeters = null;
+                var distFromHome = 0;
+                if (latestPos && homePos) {
+                    droneMeters = latLonToMeters(latestPos.lat, latestPos.lon, homePos);
+                    distFromHome = Math.sqrt(droneMeters.x * droneMeters.x + droneMeters.y * droneMeters.y);
+                }
+                var breach = distFromHome > GEOFENCE_RADIUS_M;
+
+                // 3. 120 m Geofence Çemberi (Home noktası merkezli)
+                var homeScr = toScreen(0, 0);
+                var fenceRadiusPx = GEOFENCE_RADIUS_M * pxPerMeter;
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(homeScr.x, homeScr.y, fenceRadiusPx, 0, Math.PI * 2);
+                ctx.fillStyle = breach ? 'rgba(239, 68, 68, 0.10)' : 'rgba(245, 158, 11, 0.06)';
+                ctx.fill();
+                ctx.setLineDash([8, 6]);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = breach ? '#EF4444' : '#F59E0B';
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                ctx.fillStyle = breach ? '#FCA5A5' : '#FBBF24';
+                ctx.font = 'bold 11px sans-serif';
+                ctx.fillText(
+                    breach ? '⚠️ 120m SINIR AŞILDI' : '120 m GEOFENCE',
+                    homeScr.x - 48,
+                    homeScr.y - fenceRadiusPx - 8
+                );
+                ctx.restore();
+
+                // 4. Uçuş İzi (Track Polyline)
+                if (homePos && trackHistory.length > 0) {
+                    ctx.save();
+                    ctx.beginPath();
+                    for (var i = 0; i < trackHistory.length; i++) {
+                        var pm = latLonToMeters(trackHistory[i][0], trackHistory[i][1], homePos);
+                        var ps = toScreen(pm.x, pm.y);
+                        if (i === 0) ctx.moveTo(ps.x, ps.y);
+                        else ctx.lineTo(ps.x, ps.y);
+                    }
+                    ctx.strokeStyle = '#00E5FF';
+                    ctx.lineWidth = 2.5;
+                    ctx.lineJoin = 'round';
+                    ctx.lineCap = 'round';
+                    ctx.stroke();
+                    ctx.restore();
+                }
+
+                // 5. Home Noktası (H)
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(homeScr.x, homeScr.y, 11, 0, Math.PI * 2);
+                ctx.fillStyle = '#0F172A';
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#10B981';
+                ctx.stroke();
+                ctx.fillStyle = '#10B981';
+                ctx.font = 'bold 11px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('H', homeScr.x, homeScr.y + 0.5);
+                ctx.fillStyle = '#94A3B8';
+                ctx.font = '10px sans-serif';
+                ctx.fillText(homePos ? 'HOME' : 'HOME (BEKLENİYOR)', homeScr.x, homeScr.y + 20);
+                ctx.restore();
+
+                // 6. Drone İşaretçisi + Yön Oku
+                if (droneMeters) {
+                    var dScr = toScreen(droneMeters.x, droneMeters.y);
+
+                    // Home -> Drone mesafe çizgisi
+                    ctx.save();
+                    ctx.beginPath();
+                    ctx.setLineDash([4, 4]);
+                    ctx.moveTo(homeScr.x, homeScr.y);
+                    ctx.lineTo(dScr.x, dScr.y);
+                    ctx.strokeStyle = 'rgba(0, 229, 255, 0.35)';
+                    ctx.lineWidth = 1.2;
+                    ctx.stroke();
+                    ctx.restore();
+
+                    ctx.save();
+                    ctx.translate(dScr.x, dScr.y);
+
+                    // Glow halkası
+                    ctx.beginPath();
+                    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(0, 229, 255, 0.14)';
+                    ctx.fill();
+
+                    if (latestPos.hdg != null && isFinite(latestPos.hdg)) {
+                        var rad = latestPos.hdg * Math.PI / 180.0;
+                        ctx.rotate(rad);
+
+                        // Yön oku (üçgen İHA ikonu)
+                        ctx.beginPath();
+                        ctx.moveTo(0, -15);
+                        ctx.lineTo(11, 11);
+                        ctx.lineTo(0, 5);
+                        ctx.lineTo(-11, 11);
+                        ctx.closePath();
+                        ctx.fillStyle = '#00E5FF';
+                        ctx.fill();
+                        ctx.lineWidth = 1.8;
+                        ctx.strokeStyle = '#0A0F1D';
+                        ctx.stroke();
+                    } else {
+                        // Heading bilinmiyorsa nötr dairesel drone işaretçisi
+                        ctx.beginPath();
+                        ctx.arc(0, 0, 8, 0, Math.PI * 2);
+                        ctx.fillStyle = '#00E5FF';
+                        ctx.fill();
+                        ctx.lineWidth = 2;
+                        ctx.strokeStyle = '#0A0F1D';
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                }
+
+                // 7. Sol alt ölçek çubuğu & taktik durum bilgisi
+                var scaleBarPx = stepM * pxPerMeter;
+                ctx.save();
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+                ctx.strokeStyle = '#1E293B';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect ? ctx.roundRect(12, h - 108, 220, 44, 10) : ctx.rect(12, h - 108, 220, 44);
+                ctx.fill();
+                ctx.stroke();
+
+                ctx.fillStyle = '#00E5FF';
+                ctx.font = 'bold 10px sans-serif';
+                ctx.fillText('TAKTİK IZGARA (ÇEVRİMDIŞI)', 22, h - 90);
+
+                ctx.fillStyle = '#CBD5E1';
+                ctx.font = '10px monospace';
+                var infoStr = droneMeters
+                    ? ('Mesafe: ' + distFromHome.toFixed(1) + 'm / 120m')
+                    : 'GPS konumu bekleniyor';
+                ctx.fillText(infoStr, 22, h - 73);
+
+                // Sağ alt ölçek çizgisi
+                var barX = w - 20 - Math.min(120, Math.max(40, scaleBarPx));
+                var barW = Math.min(120, Math.max(40, scaleBarPx));
+                var barY = h - 76;
+                ctx.strokeStyle = '#E2E8F0';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(barX, barY - 4);
+                ctx.lineTo(barX, barY);
+                ctx.lineTo(barX + barW, barY);
+                ctx.lineTo(barX + barW, barY - 4);
+                ctx.stroke();
+                ctx.fillStyle = '#E2E8F0';
+                ctx.font = '10px monospace';
+                ctx.fillText(stepM + ' m', barX, barY - 7);
+                ctx.restore();
+            }
+
+            function activateOfflineMode(reasonText) {
+                if (mapsLoadTimeout) {
+                    clearTimeout(mapsLoadTimeout);
+                    mapsLoadTimeout = null;
+                }
+                isOfflineMode = true;
+                isReady = true;
+                hasLoadError = false;
+                var mapEl = document.getElementById('map');
+                if (mapEl) mapEl.style.display = 'none';
+                if (canvas) {
+                    canvas.style.display = 'block';
+                    resizeCanvas();
+                }
+                if (isFollow && latestPos && homePos) {
+                    var dm = latLonToMeters(latestPos.lat, latestPos.lon, homePos);
+                    camCenterX = dm.x;
+                    camCenterY = dm.y;
+                }
+                updateStateFlags();
+                if (reasonText) {
+                    showOverlay(reasonText, false);
+                    setTimeout(hideOverlay, 2500);
+                } else {
+                    hideOverlay();
+                }
+                renderOfflineCanvas();
+            }
+
+            function activateGoogleMapsMode() {
+                if (!currentCfg.key) {
+                    activateOfflineMode('API Anahtarı Yok — Çevrimdışı Taktik Mod');
+                    return;
+                }
+                isOfflineMode = false;
+                if (canvas) canvas.style.display = 'none';
+                var mapEl = document.getElementById('map');
+                if (mapEl) mapEl.style.display = 'block';
+
+                if (map) {
+                    isReady = true;
+                    updateStateFlags();
+                    syncGoogleOverlays();
+                    hideOverlay();
+                    return;
+                }
+
+                initGoogleMaps(currentCfg.key, currentCfg.mapId);
+            }
+
+            // Canvas fare / dokunmatik sürükleme & yakınlaştırma
+            if (canvas) {
+                canvas.addEventListener('pointerdown', function (e) {
+                    isDraggingCanvas = true;
+                    dragLastX = e.clientX;
+                    dragLastY = e.clientY;
+                    if (canvas.setPointerCapture) {
+                        try { canvas.setPointerCapture(e.pointerId); } catch (err) { }
+                    }
+                });
+
+                canvas.addEventListener('pointermove', function (e) {
+                    if (!isDraggingCanvas) return;
+                    var dx = e.clientX - dragLastX;
+                    var dy = e.clientY - dragLastY;
+                    dragLastX = e.clientX;
+                    dragLastY = e.clientY;
+                    if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+                        isFollow = false;
+                        updateStateFlags();
+                        camCenterX -= dx / pxPerMeter;
+                        camCenterY += dy / pxPerMeter;
+                        renderOfflineCanvas();
+                    }
+                });
+
+                canvas.addEventListener('pointerup', function () { isDraggingCanvas = false; });
+                canvas.addEventListener('pointercancel', function () { isDraggingCanvas = false; });
+
+                canvas.addEventListener('wheel', function (e) {
+                    e.preventDefault();
+                    var factor = e.deltaY < 0 ? 1.15 : 0.87;
+                    pxPerMeter = Math.min(20.0, Math.max(0.2, pxPerMeter * factor));
+                    renderOfflineCanvas();
+                }, { passive: false });
+            }
+
+            window.addEventListener('resize', function () {
+                if (isOfflineMode) {
+                    resizeCanvas();
+                    renderOfflineCanvas();
+                }
+            });
+
+            // ================= GOOGLE MAPS KATMANI =================
+
             function createDroneElement() {
                 var container = document.createElement('div');
                 container.className = 'drone-marker-container';
@@ -251,21 +628,17 @@
                 rotator = document.createElement('div');
                 rotator.className = 'drone-marker-rotator';
 
-                // Yön göstergeli fütüristik quadcopter SVG
                 rotator.innerHTML =
                     '<svg class="drone-svg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">' +
                     '  <circle cx="32" cy="32" r="28" stroke="#00E5FF" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.45"/>' +
                     '  <line x1="16" y1="16" x2="48" y2="48" stroke="#00E5FF" stroke-width="3" stroke-linecap="round"/>' +
                     '  <line x1="48" y1="16" x2="16" y2="48" stroke="#00E5FF" stroke-width="3" stroke-linecap="round"/>' +
-                    '  <!-- Rotorlar (4x) -->' +
                     '  <circle cx="16" cy="16" r="7" stroke="#10B981" stroke-width="2" fill="#0A0F1D"/>' +
                     '  <circle cx="48" cy="16" r="7" stroke="#10B981" stroke-width="2" fill="#0A0F1D"/>' +
                     '  <circle cx="16" cy="48" r="7" stroke="#00E5FF" stroke-width="2" fill="#0A0F1D"/>' +
                     '  <circle cx="48" cy="48" r="7" stroke="#00E5FF" stroke-width="2" fill="#0A0F1D"/>' +
-                    '  <!-- Gövde -->' +
                     '  <rect x="24" y="24" width="16" height="16" rx="4" fill="#0F172A" stroke="#00E5FF" stroke-width="2"/>' +
                     '  <circle cx="32" cy="32" r="3.5" fill="#10B981"/>' +
-                    '  <!-- Yön Oku (İleri - Heading) -->' +
                     '  <polygon points="32,8 26,20 38,20" fill="#00E5FF"/>' +
                     '</svg>';
 
@@ -288,11 +661,17 @@
                 title.appendChild(modeBadge);
                 root.appendChild(title);
 
+                var distHomeStr = '--';
+                if (homePos && p.lat != null && p.lon != null) {
+                    distHomeStr = distanceMeters(homePos.lat, homePos.lon, p.lat, p.lon).toFixed(1) + ' m / 120 m';
+                }
+
                 var items = [
                     ['İrtifa', (p.alt != null ? p.alt.toFixed(1) : '0.0') + ' m'],
                     ['Yer Hızı', (p.spd != null ? p.spd.toFixed(1) : '0.0') + ' m/s (' + ((p.spd || 0) * 3.6).toFixed(1) + ' km/h)'],
-                    ['Heading', (p.hdg != null ? p.hdg.toFixed(0) : '0') + '°'],
+                    ['Heading', (p.hdg != null ? p.hdg.toFixed(0) + '°' : 'YOK')],
                     ['Batarya', (p.bat != null ? p.bat : '--') + ' %'],
+                    ['Home Mesafe', distHomeStr],
                     ['Konum', (p.lat != null ? p.lat.toFixed(5) : '0') + ', ' + (p.lon != null ? p.lon.toFixed(5) : '0')]
                 ];
 
@@ -312,179 +691,266 @@
                 return root;
             }
 
-            // Google Maps JS Yükleyici
+            function ensureGoogleHomeAndGeofence() {
+                if (!map || !homePos || !window.google || !window.google.maps) return;
+                var homeLatLng = { lat: homePos.lat, lng: homePos.lon };
+
+                if (!homeMarker && window.google.maps.Marker) {
+                    homeMarker = new google.maps.Marker({
+                        map: map,
+                        position: homeLatLng,
+                        title: 'Home Noktası',
+                        label: {
+                            text: 'H',
+                            color: '#0A0F1D',
+                            fontWeight: 'bold',
+                            fontSize: '11px'
+                        },
+                        icon: {
+                            path: google.maps.SymbolPath.CIRCLE,
+                            scale: 10,
+                            fillColor: '#10B981',
+                            fillOpacity: 1,
+                            strokeColor: '#0A0F1D',
+                            strokeWeight: 2
+                        }
+                    });
+                } else if (homeMarker && homeMarker.setPosition) {
+                    homeMarker.setPosition(homeLatLng);
+                }
+
+                if (!geofenceCircle && window.google.maps.Circle) {
+                    geofenceCircle = new google.maps.Circle({
+                        map: map,
+                        center: homeLatLng,
+                        radius: GEOFENCE_RADIUS_M,
+                        strokeColor: '#F59E0B',
+                        strokeOpacity: 0.85,
+                        strokeWeight: 2,
+                        fillColor: '#F59E0B',
+                        fillOpacity: 0.08,
+                        clickable: false
+                    });
+                } else if (geofenceCircle && geofenceCircle.setCenter) {
+                    geofenceCircle.setCenter(homeLatLng);
+                }
+
+                if (geofenceCircle && latestPos && geofenceCircle.setOptions) {
+                    var d = distanceMeters(homePos.lat, homePos.lon, latestPos.lat, latestPos.lon);
+                    var breach = d > GEOFENCE_RADIUS_M;
+                    geofenceCircle.setOptions({
+                        strokeColor: breach ? '#EF4444' : '#F59E0B',
+                        fillColor: breach ? '#EF4444' : '#F59E0B'
+                    });
+                }
+            }
+
+            function syncGoogleOverlays() {
+                if (!map || !window.google || !window.google.maps) return;
+                ensureGoogleHomeAndGeofence();
+
+                if (polyline) {
+                    var path = polyline.getPath();
+                    path.clear();
+                    for (var i = 0; i < trackHistory.length; i++) {
+                        path.push(new google.maps.LatLng(trackHistory[i][0], trackHistory[i][1]));
+                    }
+                }
+
+                if (latestPos && marker) {
+                    var latLng = { lat: latestPos.lat, lng: latestPos.lon };
+                    if ('position' in marker && !marker.setPosition) {
+                        marker.position = latLng;
+                    } else if (marker.setPosition) {
+                        marker.setPosition(latLng);
+                    }
+                    if (isFollow) map.panTo(latLng);
+                }
+            }
+
             function loadMapsScript(apiKey, callback) {
                 if (window.google && window.google.maps) {
                     callback();
                     return;
                 }
+                if (window.navigator && window.navigator.onLine === false) {
+                    activateOfflineMode('İnternet Yok — Çevrimdışı Taktik Harita');
+                    return;
+                }
+                if (mapsScriptRequested) return;
+                mapsScriptRequested = true;
+
+                mapsLoadTimeout = setTimeout(function () {
+                    if (!map && !isOfflineMode) {
+                        activateOfflineMode('Bağlantı Zaman Aşımı — Çevrimdışı Taktik Harita');
+                    }
+                }, 7000);
+
                 var script = document.createElement('script');
                 script.async = true;
                 script.defer = true;
                 script.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(apiKey) + '&v=weekly&loading=async&libraries=maps,marker';
                 script.onload = function () {
-                    callback();
+                    if (mapsLoadTimeout) { clearTimeout(mapsLoadTimeout); mapsLoadTimeout = null; }
+                    if (!isOfflineMode) callback();
                 };
                 script.onerror = function () {
                     hasLoadError = true;
-                    stateFlags |= 8;
-                    showOverlay('Google Maps yüklenemedi. Ağ bağlantısını kontrol edin.', true);
+                    window.__lastError = 'Google Maps yüklenemedi; çevrimdışı moda geçildi.';
+                    activateOfflineMode('Çevrimdışı Taktik Harita (Ağ Yok)');
                 };
                 document.head.appendChild(script);
             }
 
-            // Public API (window.gokayMap)
-            window.gokayMap = {
-                init: function (b64Config) {
-                    var cfg = safeB64Decode(b64Config);
-                    if (!cfg || !cfg.key) {
-                        hasAuthError = true;
-                        showOverlay('API Anahtarı bulunamadı.', true);
-                        return -1;
-                    }
+            function initGoogleMaps(apiKey, mapId) {
+                showOverlay('Google Maps yükleniyor...', false);
+                loadMapsScript(apiKey, async function () {
+                    try {
+                        if (!window.google || !window.google.maps) {
+                            activateOfflineMode('Google Maps Kullanılamıyor — Çevrimdışı Mod');
+                            return;
+                        }
 
-                    showOverlay('Google Maps yükleniyor...', false);
+                        var mapsLib = window.google.maps.importLibrary
+                            ? await window.google.maps.importLibrary('maps')
+                            : window.google.maps;
+                        var markerLib = window.google.maps.importLibrary
+                            ? await window.google.maps.importLibrary('marker')
+                            : null;
 
-                    loadMapsScript(cfg.key, async function () {
-                        try {
-                            var notice = document.getElementById('noKeyNotice');
-                            if (notice) notice.style.display = 'none';
+                        var initialCenter = { lat: 39.925533, lng: 32.866287 };
+                        if (latestPos && latestPos.lat && latestPos.lon) {
+                            initialCenter = { lat: latestPos.lat, lng: latestPos.lon };
+                        }
 
-                            var mapsLib = (window.google && window.google.maps && window.google.maps.importLibrary)
-                                ? await google.maps.importLibrary('maps')
-                                : (window.google ? window.google.maps : null);
-                            var markerLib = (window.google && window.google.maps && window.google.maps.importLibrary)
-                                ? await google.maps.importLibrary('marker')
-                                : null;
+                        var mapOptions = {
+                            center: initialCenter,
+                            zoom: 16,
+                            mapTypeId: 'roadmap',
+                            disableDefaultUI: false,
+                            zoomControl: true,
+                            mapTypeControl: false,
+                            streetViewControl: false,
+                            rotateControl: true,
+                            fullscreenControl: false
+                        };
 
-                            var initialCenter = { lat: 39.925533, lng: 32.866287 }; // Varsayılan geçici merkez
-                            if (latestPos && latestPos.lat && latestPos.lon) {
-                                initialCenter = { lat: latestPos.lat, lng: latestPos.lon };
-                            }
+                        if (mapId && mapId.trim() !== '') {
+                            mapOptions.mapId = mapId.trim();
+                        }
 
-                            var mapOptions = {
-                                center: initialCenter,
-                                zoom: 16,
-                                mapTypeId: 'roadmap',
-                                disableDefaultUI: false,
-                                zoomControl: true,
-                                mapTypeControl: false,
-                                streetViewControl: false,
-                                rotateControl: true,
-                                fullscreenControl: false
-                            };
+                        var MapClass = (mapsLib && mapsLib.Map) || window.google.maps.Map;
+                        if (!MapClass) {
+                            throw new Error('Google Maps Map sınıfı yüklenemedi.');
+                        }
 
-                            if (cfg.mapId && cfg.mapId.trim() !== '') {
-                                mapOptions.mapId = cfg.mapId.trim();
-                            }
+                        map = new MapClass(document.getElementById('map'), mapOptions);
 
-                            var MapClass = (mapsLib && mapsLib.Map) || (window.google && window.google.maps && window.google.maps.Map);
-                            if (!MapClass) {
-                                throw new Error('Google Maps Map sınıfı yüklenemedi.');
-                            }
+                        map.addListener('dragstart', function () {
+                            isFollow = false;
+                            updateStateFlags();
+                        });
 
-                            map = new MapClass(document.getElementById('map'), mapOptions);
-
-                            // KULLANICI HARİTAYI SÜRÜKLEDİĞİNDE TAKİP MODUNU OTOMATİK KAPAT
-                            map.addListener('dragstart', function () {
-                                isFollow = false;
-                                updateStateFlags();
-                            });
-
-                            // Gelişmiş Marker veya Standart Marker Fallback
-                            var isAdvanced = false;
-                            if (markerLib && markerLib.AdvancedMarkerElement && mapOptions.mapId) {
-                                try {
-                                    var markerElement = createDroneElement();
-                                    marker = new markerLib.AdvancedMarkerElement({
-                                        map: map,
-                                        position: initialCenter,
-                                        content: markerElement,
-                                        title: 'Gökay İHA'
-                                    });
-                                    isAdvanced = true;
-                                } catch (eAdv) {
-                                    console.warn('AdvancedMarkerElement başlatılamadı, standart markere geçiliyor:', eAdv);
-                                }
-                            }
-
-                            if (!isAdvanced && window.google && window.google.maps && window.google.maps.Marker) {
-                                marker = new google.maps.Marker({
+                        var isAdvanced = false;
+                        if (markerLib && markerLib.AdvancedMarkerElement && mapOptions.mapId) {
+                            try {
+                                var markerElement = createDroneElement();
+                                marker = new markerLib.AdvancedMarkerElement({
                                     map: map,
                                     position: initialCenter,
-                                    title: 'Gökay İHA',
-                                    icon: {
-                                        path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
-                                        scale: 7,
-                                        fillColor: '#00E5FF',
-                                        fillOpacity: 1,
-                                        strokeColor: '#0A0F1D',
-                                        strokeWeight: 2,
-                                        rotation: 0
-                                    }
+                                    content: markerElement,
+                                    title: 'Gökay İHA'
                                 });
+                                isAdvanced = true;
+                            } catch (eAdv) {
+                                console.warn('AdvancedMarkerElement başlatılamadı:', eAdv);
                             }
-
-                            infoWindow = new ((mapsLib && mapsLib.InfoWindow) || google.maps.InfoWindow)({
-                                disableAutoPan: true
-                            });
-
-                            function onMarkerClick() {
-                                if (!isInfoOpen && latestPos) {
-                                    infoWindow.setContent(buildInfoCardContent(latestPos));
-                                    infoWindow.open({
-                                        anchor: marker,
-                                        map: map
-                                    });
-                                    isInfoOpen = true;
-                                } else {
-                                    infoWindow.close();
-                                    isInfoOpen = false;
-                                }
-                            }
-
-                            if (marker && marker.addListener) {
-                                marker.addListener('click', onMarkerClick);
-                            }
-
-                            infoWindow.addListener('closeclick', function () {
-                                isInfoOpen = false;
-                            });
-
-                            // Uçuş İzi (Polyline)
-                            var PolylineClass = (mapsLib && mapsLib.Polyline) || (window.google && window.google.maps && window.google.maps.Polyline);
-                            if (PolylineClass) {
-                                polyline = new PolylineClass({
-                                    map: map,
-                                    path: [],
-                                    strokeColor: '#00E5FF',
-                                    strokeOpacity: 0.85,
-                                    strokeWeight: 3,
-                                    geodesic: true
-                                });
-                            }
-
-                            isReady = true;
-                            hasLoadError = false;
-                            window.__lastError = '';
-                            updateStateFlags();
-
-                            if (latestPos) {
-                                hideOverlay();
-                                map.panTo({ lat: latestPos.lat, lng: latestPos.lon });
-                            } else {
-                                showOverlay('GPS konumu bekleniyor...', false);
-                            }
-                            return 1;
-                        } catch (err) {
-                            hasLoadError = true;
-                            window.__lastError = err ? (err.message || String(err)) : 'Bilinmeyen başlatma hatası';
-                            updateStateFlags();
-                            showOverlay('Harita başlatma hatası: ' + window.__lastError, true);
-                            return -1;
                         }
-                    });
 
+                        if (!isAdvanced && window.google.maps.Marker) {
+                            marker = new window.google.maps.Marker({
+                                map: map,
+                                position: initialCenter,
+                                title: 'Gökay İHA',
+                                icon: {
+                                    path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                                    scale: 7,
+                                    fillColor: '#00E5FF',
+                                    fillOpacity: 1,
+                                    strokeColor: '#0A0F1D',
+                                    strokeWeight: 2,
+                                    rotation: 0
+                                }
+                            });
+                        }
+
+                        var InfoWinClass = (mapsLib && mapsLib.InfoWindow) || window.google.maps.InfoWindow;
+                        infoWindow = new InfoWinClass({ disableAutoPan: true });
+
+                        function onMarkerClick() {
+                            if (!isInfoOpen && latestPos) {
+                                infoWindow.setContent(buildInfoCardContent(latestPos));
+                                infoWindow.open({ anchor: marker, map: map });
+                                isInfoOpen = true;
+                            } else {
+                                infoWindow.close();
+                                isInfoOpen = false;
+                            }
+                        }
+
+                        if (marker && marker.addListener) {
+                            marker.addListener('click', onMarkerClick);
+                        }
+                        infoWindow.addListener('closeclick', function () {
+                            isInfoOpen = false;
+                        });
+
+                        var PolylineClass = (mapsLib && mapsLib.Polyline) || window.google.maps.Polyline;
+                        if (PolylineClass) {
+                            polyline = new PolylineClass({
+                                map: map,
+                                path: [],
+                                strokeColor: '#00E5FF',
+                                strokeOpacity: 0.85,
+                                strokeWeight: 3,
+                                geodesic: true
+                            });
+                        }
+
+                        isReady = true;
+                        isOfflineMode = false;
+                        hasLoadError = false;
+                        window.__lastError = '';
+                        updateStateFlags();
+                        syncGoogleOverlays();
+
+                        if (latestPos) {
+                            hideOverlay();
+                            map.panTo({ lat: latestPos.lat, lng: latestPos.lon });
+                        } else {
+                            showOverlay('GPS konumu bekleniyor...', false);
+                        }
+                    } catch (err) {
+                        hasLoadError = true;
+                        window.__lastError = err ? (err.message || String(err)) : 'Harita hatası';
+                        activateOfflineMode('Çevrimdışı Taktik Harita');
+                    }
+                });
+            }
+
+            // ================= PUBLIC API (window.gokayMap) =================
+            window.gokayMap = {
+                init: function (b64Config) {
+                    var cfg = safeB64Decode(b64Config) || {};
+                    currentCfg.key = cfg.key || '';
+                    currentCfg.mapId = cfg.mapId || '';
+
+                    if (cfg.offline || !currentCfg.key) {
+                        activateOfflineMode(currentCfg.key ? 'Çevrimdışı Taktik Harita' : 'API Anahtarı Yok — Çevrimdışı Taktik Mod');
+                        return 1;
+                    }
+
+                    activateGoogleMapsMode();
                     return 0;
                 },
 
@@ -492,13 +958,45 @@
                     var data = safeB64Decode(b64Data);
                     if (!data) return -1;
 
-                    // 1. Konum ve Marker Güncellemesi
-                    if (data.pos) {
-                        var p = data.pos;
-                        latestPos = p;
-                        var latLng = { lat: p.lat, lng: p.lon };
+                    // 1. Uçuş İzi Tamponu
+                    if (data.track) {
+                        if (data.full) {
+                            trackHistory = [];
+                        }
+                        for (var i = 0; i < data.track.length; i++) {
+                            trackHistory.push([data.track[i][0], data.track[i][1]]);
+                        }
+                        if (trackHistory.length > 500) {
+                            trackHistory = trackHistory.slice(trackHistory.length - 500);
+                        }
+                    }
 
-                        if (isReady && map) {
+                    // 2. Konum Güncellemesi
+                    if (data.pos) {
+                        latestPos = data.pos;
+                    }
+
+                    ensureHomePosition();
+
+                    // 3. Çevrimdışı Canvas Güncellemesi
+                    if (isOfflineMode) {
+                        if (isFollow && latestPos && homePos) {
+                            var dm = latLonToMeters(latestPos.lat, latestPos.lon, homePos);
+                            camCenterX = dm.x;
+                            camCenterY = dm.y;
+                        }
+                        renderOfflineCanvas();
+                        return 1;
+                    }
+
+                    // 4. Google Maps Güncellemesi
+                    if (isReady && map && window.google && window.google.maps) {
+                        ensureGoogleHomeAndGeofence();
+
+                        if (data.pos) {
+                            var p = data.pos;
+                            var latLng = { lat: p.lat, lng: p.lon };
+
                             if (!hasCenteredDrone) {
                                 map.setCenter(latLng);
                                 map.setZoom(18);
@@ -510,9 +1008,9 @@
                                     marker.position = latLng;
                                 } else if (marker.setPosition) {
                                     marker.setPosition(latLng);
-                                    if (p.hdg != null && window.google && window.google.maps) {
+                                    if (p.hdg != null) {
                                         marker.setIcon({
-                                            path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                                            path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
                                             scale: 7,
                                             fillColor: '#00E5FF',
                                             fillOpacity: 1,
@@ -540,19 +1038,18 @@
 
                             hideOverlay();
                         }
-                    }
 
-                    // 2. Uçuş İzi (Polyline) Güncellemesi
-                    if (data.track && isReady && polyline) {
-                        var path = polyline.getPath();
-                        if (data.full) {
-                            path.clear();
-                            for (var i = 0; i < data.track.length; i++) {
-                                path.push(new google.maps.LatLng(data.track[i][0], data.track[i][1]));
-                            }
-                        } else {
-                            for (var j = 0; j < data.track.length; j++) {
-                                path.push(new google.maps.LatLng(data.track[j][0], data.track[j][1]));
+                        if (data.track && polyline) {
+                            var path = polyline.getPath();
+                            if (data.full) {
+                                path.clear();
+                                for (var k = 0; k < trackHistory.length; k++) {
+                                    path.push(new window.google.maps.LatLng(trackHistory[k][0], trackHistory[k][1]));
+                                }
+                            } else {
+                                for (var j = 0; j < data.track.length; j++) {
+                                    path.push(new window.google.maps.LatLng(data.track[j][0], data.track[j][1]));
+                                }
                             }
                         }
                     }
@@ -563,18 +1060,43 @@
                 setFollow: function (follow) {
                     isFollow = !!follow;
                     updateStateFlags();
-                    if (isFollow && latestPos && map) {
-                        map.panTo({ lat: latestPos.lat, lng: latestPos.lon });
+                    if (isFollow) {
+                        if (isOfflineMode) {
+                            if (latestPos && homePos) {
+                                var dm = latLonToMeters(latestPos.lat, latestPos.lon, homePos);
+                                camCenterX = dm.x;
+                                camCenterY = dm.y;
+                            } else {
+                                camCenterX = 0;
+                                camCenterY = 0;
+                            }
+                            renderOfflineCanvas();
+                        } else if (latestPos && map) {
+                            map.panTo({ lat: latestPos.lat, lng: latestPos.lon });
+                        }
                     }
                     return isFollow ? 1 : 0;
                 },
 
                 setMapType: function (type) {
-                    if (map && map.setMapTypeId) {
+                    if (!isOfflineMode && map && map.setMapTypeId) {
                         map.setMapTypeId(type);
                         return 1;
                     }
                     return 0;
+                },
+
+                setOfflineMode: function (offline) {
+                    if (offline) {
+                        activateOfflineMode('Çevrimdışı Taktik Harita');
+                        return 1;
+                    }
+                    if (!currentCfg.key) {
+                        activateOfflineMode('API Anahtarı Yok — Çevrimdışı Taktik Mod');
+                        return 0;
+                    }
+                    activateGoogleMapsMode();
+                    return 1;
                 },
 
                 state: function () {

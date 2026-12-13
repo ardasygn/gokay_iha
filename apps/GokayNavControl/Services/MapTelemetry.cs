@@ -73,21 +73,28 @@ namespace GokayNavControl.Services
 
         // ---------------------------------------------------------------- JS çağrıları
 
-        /// <summary>Harita başlatma çağrısı. Anahtar yalnızca bu çağrının içinde (Base64) bulunur; loglanmamalıdır.</summary>
-        public static string BuildInitScript(string apiKey, string? mapId)
+        /// <summary>
+        /// Harita başlatma çağrısı. API anahtarı yoksa veya offlineMode true ise çevrimdışı taktik ızgara haritasını başlatır.
+        /// Anahtar yalnızca bu çağrının içinde (Base64) bulunur; loglanmamalıdır.
+        /// </summary>
+        public static string BuildInitScript(string? apiKey, string? mapId, bool forceOffline = false)
         {
-            if (!IsValidApiKeyFormat(apiKey)) throw new ArgumentException("Geçersiz anahtar biçimi.", nameof(apiKey));
+            string validKey = (!forceOffline && IsValidApiKeyFormat(apiKey)) ? apiKey!.Trim() : string.Empty;
             string id = IsValidMapId(mapId) ? mapId!.Trim() : DefaultMapId;
 
             string json = WriteJson(w =>
             {
-                w.WriteString("key", apiKey.Trim());
+                w.WriteString("key", validKey);
                 w.WriteString("mapId", id);
+                w.WriteBoolean("offline", forceOffline || string.IsNullOrEmpty(validKey));
                 w.WriteString("language", "tr");
                 w.WriteString("region", "TR");
             });
             return Call("init", json);
         }
+
+        public static string BuildSetOfflineModeScript(bool offline) =>
+            $"(window.gokayMap && window.gokayMap.setOfflineMode ? window.gokayMap.setOfflineMode({(offline ? "true" : "false")}) : -1)";
 
         /// <summary>
         /// Canlı güncelleme çağrısı. <paramref name="position"/> null ise yalnızca iz gönderilir (marker güncellenmez).
@@ -156,7 +163,8 @@ namespace GokayNavControl.Services
                 Follow: (v & 2) != 0,
                 AuthError: (v & 4) != 0,
                 LoadError: (v & 8) != 0,
-                Loading: (v & 16) != 0);
+                Loading: (v & 16) != 0,
+                OfflineMode: (v & 32) != 0);
         }
 
         // ---------------------------------------------------------------- Yardımcılar
@@ -198,7 +206,7 @@ namespace GokayNavControl.Services
         int BatteryPercent,
         string FlightMode);
 
-    public readonly record struct MapJsState(bool IsKnown, bool Ready, bool Follow, bool AuthError, bool LoadError, bool Loading)
+    public readonly record struct MapJsState(bool IsKnown, bool Ready, bool Follow, bool AuthError, bool LoadError, bool Loading, bool OfflineMode)
     {
         public static MapJsState Unknown => default;
     }

@@ -106,7 +106,7 @@
         <!--  ============ ANA YERLEŞİM (YATAY) ============  -->
         <Grid
             Padding="10,6,10,8"
-            RowDefinitions="Auto,*"
+            RowDefinitions="Auto,Auto,*"
             RowSpacing="8">
 
             <!--  ÜST DURUM ÇUBUĞU  -->
@@ -159,26 +159,60 @@
                         </Border>
                     </HorizontalStackLayout>
 
-                    <Border
+                    <HorizontalStackLayout
                         Grid.Column="2"
-                        Padding="12,4"
-                        BackgroundColor="#0B2530"
-                        Stroke="#22D3EE"
-                        StrokeShape="RoundRectangle 10"
-                        StrokeThickness="1"
+                        Spacing="6"
                         VerticalOptions="Center">
-                        <Label
-                            FontAttributes="Bold"
-                            FontSize="12"
-                            Text="{Binding FlightMode}"
-                            TextColor="#22D3EE" />
-                    </Border>
+                        <Border
+                            Padding="10,4"
+                            BackgroundColor="#141D2E"
+                            Stroke="{Binding ActiveModuleBadgeColor}"
+                            StrokeShape="RoundRectangle 10"
+                            StrokeThickness="1"
+                            VerticalOptions="Center">
+                            <Label
+                                FontAttributes="Bold"
+                                FontSize="11"
+                                Text="{Binding ActiveModuleDisplayText}"
+                                TextColor="{Binding ActiveModuleBadgeColor}" />
+                        </Border>
+                        <Border
+                            Padding="12,4"
+                            BackgroundColor="#0B2530"
+                            Stroke="#22D3EE"
+                            StrokeShape="RoundRectangle 10"
+                            StrokeThickness="1"
+                            VerticalOptions="Center">
+                            <Label
+                                FontAttributes="Bold"
+                                FontSize="12"
+                                Text="{Binding FlightMode}"
+                                TextColor="#22D3EE" />
+                        </Border>
+                    </HorizontalStackLayout>
                 </Grid>
+            </Border>
+
+            <!--  BAĞLANTI KOPTU UYARI ŞERİDİ (>3 SN WATCHDOG)  -->
+            <Border
+                Grid.Row="1"
+                IsVisible="{Binding IsLinkLost}"
+                BackgroundColor="#7F1D1D"
+                Stroke="#EF4444"
+                StrokeShape="RoundRectangle 12"
+                StrokeThickness="1"
+                Padding="12,6">
+                <Label
+                    FontAttributes="Bold"
+                    FontSize="12"
+                    HorizontalTextAlignment="Center"
+                    Text="{Binding LinkAlertText}"
+                    TextColor="#FEE2E2" />
             </Border>
 
             <!--  KUMANDA GÖVDESİ: SOL PAD | ORTA PANEL | SAĞ PAD  -->
             <Grid
-                Grid.Row="1"
+                Grid.Row="2"
                 ColumnDefinitions="*,1.35*,*"
                 ColumnSpacing="10">
 

@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
 using GokayNavControl.Models;
 
 namespace GokayNavControl.Services
@@ -16,12 +18,19 @@ namespace GokayNavControl.Services
         private CancellationTokenSource? _cts;
         private byte _seq = 0;
 
-        public string Host { get; set; } = "dronekontrol.ardas.online";
+        private long _lastRxUtcTicks = 0;
+        private DateTime _connectStartUtc = DateTime.MinValue;
+        private volatile bool _isSessionActive = false;
+
+        public string Host { get; set; }
         public int Port { get; set; } = 14550;
-        public string VideoStreamUrl { get; set; } = "rtsp://kamera.ardas.online:8554/live/kamera";
+        public int RfPort { get; set; } = 14555;
+        public string VideoStreamUrl { get; set; }
 
         public event Action<string>? LogMessage;
+        public event Action? ManualControlSafetyStopped;
         public bool IsConnected => Telemetry.IsConnected;
+        public bool IsSessionActive => _isSessionActive;
 
         /// <summary>
         /// GLOBAL_POSITION_INT (Msg 33) ayrıştırıldığında tutarlı bir konum anlık görüntüsüyle tetiklenir.
@@ -32,6 +41,19 @@ namespace GokayNavControl.Services
 
         private MavlinkService()
         {
+            var profileSvc = ConnectionProfileService.Instance;
+            Host = profileSvc.Host;
+            Port = profileSvc.MavlinkPort;
+            RfPort = profileSvc.RfPort;
+            VideoStreamUrl = profileSvc.VideoUrl;
+        }
+
+        public void ApplyProfile(ConnectionProfile profile)
+        {
+            Host = profile.Host;
+            Port = profile.MavlinkPort;
+            RfPort = profile.RfPort;
+            VideoStreamUrl = profile.VideoUrl;
         }
 
         public async Task<bool> ConnectAsync(string host, int port)
@@ -62,18 +84,26 @@ namespace GokayNavControl.Services
                 _cts = new CancellationTokenSource();
                 var token = _cts.Token;
 
-                Telemetry.IsConnected = true;
-                Telemetry.ConnectionStatus = $"Bağlandı ({host}:{port})";
-                Log($"[GCS] UDP Bağlantısı kuruldu: {host}:{port}");
+                Interlocked.Exchange(ref _lastRxUtcTicks, 0);
+                _connectStartUtc = DateTime.UtcNow;
+                _isSessionActive = true;
+
+                Telemetry.IsConnected = false;
+                Telemetry.IsLinkLost = false;
+                Telemetry.ConnectionStatus = $"Bağlanıyor... ({host}:{port})";
+                Log($"[GCS] UDP soketi açıldı, ilk telemetri bekleniyor: {host}:{port} (RF:{RfPort})");
 
                 _ = Task.Run(() => ReceiveLoop(token), token);
                 _ = Task.Run(() => HeartbeatLoop(token), token);
+                _ = Task.Run(() => WatchdogLoop(token), token);
 
                 return true;
             }
             catch (Exception ex)
             {
+                _isSessionActive = false;
                 Telemetry.IsConnected = false;
+                Telemetry.IsLinkLost = false;
                 Telemetry.ConnectionStatus = $"Hata: {ex.Message}";
                 Log($"[HATA] Bağlantı başarısız: {ex.Message}");
                 Disconnect();
@@ -83,6 +113,7 @@ namespace GokayNavControl.Services
 
         public void Disconnect()
         {
+            _isSessionActive = false;
             try
             {
                 _cts?.Cancel();
@@ -93,9 +124,52 @@ namespace GokayNavControl.Services
             finally
             {
                 _udpClient = null;
+                Interlocked.Exchange(ref _lastRxUtcTicks, 0);
                 Telemetry.IsConnected = false;
+                Telemetry.IsLinkLost = false;
+                Telemetry.HasGpsFix = false;
+                Telemetry.HasHeading = false;
+                Telemetry.ClearLidarReading();
                 Telemetry.ConnectionStatus = "Bağlantı Kesildi";
+                ManualControlSafetyStopped?.Invoke();
                 Log("[GCS] Bağlantı kapatıldı.");
+            }
+        }
+
+        private async Task WatchdogLoop(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested && _isSessionActive)
+            {
+                try
+                {
+                    await Task.Delay(500, token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                if (!_isSessionActive) break;
+
+                long lastTicks = Interlocked.Read(ref _lastRxUtcTicks);
+                DateTime now = DateTime.UtcNow;
+                double elapsedSec = lastTicks > 0
+                    ? (now - new DateTime(lastTicks, DateTimeKind.Utc)).TotalSeconds
+                    : (now - _connectStartUtc).TotalSeconds;
+
+                if (elapsedSec > 3.0)
+                {
+                    bool shouldNotify = Telemetry.IsConnected || !Telemetry.IsLinkLost;
+                    Telemetry.IsConnected = false;
+                    Telemetry.IsLinkLost = true;
+                    Telemetry.ConnectionStatus = "Bağlantı Koptu (>3 sn)";
+
+                    if (shouldNotify)
+                    {
+                        ManualControlSafetyStopped?.Invoke();
+                        Log("[WATCHDOG] >3 sn telemetri paketi alınamadı — Bağlantı Koptu, manuel kontrol güvenlik durumuna alındı.");
+                    }
+                }
             }
         }
 
@@ -112,25 +186,26 @@ namespace GokayNavControl.Services
             }
             catch { }
 
-            while (!token.IsCancellationRequested && Telemetry.IsConnected)
+            while (!token.IsCancellationRequested && _isSessionActive)
             {
-                await Task.Delay(1000, token);
                 try
                 {
+                    await Task.Delay(1000, token);
                     // MAVLink 2.0 HEARTBEAT (GCS Type = 6, Autopilot = 8, MAVLink Version = 3)
                     byte[] packet = BuildHeartbeatPacket();
-                    if (_udpClient != null)
+                    if (_udpClient != null && _isSessionActive)
                     {
                         await _udpClient.SendAsync(packet, packet.Length);
                     }
                 }
+                catch (OperationCanceledException) { break; }
                 catch { }
             }
         }
 
         private async Task ReceiveLoop(CancellationToken token)
         {
-            while (!token.IsCancellationRequested && _udpClient != null)
+            while (!token.IsCancellationRequested && _udpClient != null && _isSessionActive)
             {
                 try
                 {
@@ -145,8 +220,22 @@ namespace GokayNavControl.Services
                 catch (Exception ex)
                 {
                     Log($"[RX Hata] {ex.Message}");
-                    await Task.Delay(200, token);
+                    try { await Task.Delay(200, token); } catch { break; }
                 }
+            }
+        }
+
+        private void MarkPacketReceived()
+        {
+            Interlocked.Exchange(ref _lastRxUtcTicks, DateTime.UtcNow.Ticks);
+            bool wasOffline = !Telemetry.IsConnected || Telemetry.IsLinkLost;
+            Telemetry.IsLinkLost = false;
+            Telemetry.IsConnected = true;
+            Telemetry.ConnectionStatus = $"Bağlandı ({Host}:{Port})";
+
+            if (wasOffline)
+            {
+                Log($"[GCS] Canlı telemetri akışı aktif: {Host}:{Port}");
             }
         }
 
@@ -157,8 +246,11 @@ namespace GokayNavControl.Services
             {
                 try
                 {
-                    string json = System.Text.Encoding.UTF8.GetString(data);
-                    ParseJsonTelemetry(json);
+                    string json = Encoding.UTF8.GetString(data);
+                    if (ParseJsonTelemetry(json))
+                    {
+                        MarkPacketReceived();
+                    }
                     return;
                 }
                 catch { }
@@ -173,6 +265,7 @@ namespace GokayNavControl.Services
 
                 if (data.Length >= payloadOffset + payloadLen)
                 {
+                    MarkPacketReceived();
                     ProcessMavlinkPayload(msgId, data, payloadOffset, payloadLen);
                 }
             }
@@ -184,6 +277,7 @@ namespace GokayNavControl.Services
 
                 if (data.Length >= payloadOffset + payloadLen)
                 {
+                    MarkPacketReceived();
                     ProcessMavlinkPayload(msgId, data, payloadOffset, payloadLen);
                 }
             }
@@ -193,9 +287,9 @@ namespace GokayNavControl.Services
         {
             if (len <= 0 || offset + len > data.Length) return;
 
-            // MAVLink 2.0 son sıfır baytlarını (trailing zeros) kırpabilir; 32 baytlık sıfır tamponuna kopyala
-            byte[] buf = new byte[32];
-            Array.Copy(data, offset, buf, 0, Math.Min(len, buf.Length));
+            // MAVLink 2.0 son sıfır baytlarını (trailing zeros) kırpabilir; en az 64 baytlık sıfır tamponuna kopyala
+            byte[] buf = new byte[Math.Max(64, len)];
+            Array.Copy(data, offset, buf, 0, len);
 
             switch (msgId)
             {
@@ -209,30 +303,115 @@ namespace GokayNavControl.Services
                     }
                     break;
 
+                case 1: // SYS_STATUS
+                    {
+                        ushort voltageMv = BitConverter.ToUInt16(buf, 14);
+                        sbyte batteryRemaining = (sbyte)buf[30];
+
+                        if (voltageMv != ushort.MaxValue)
+                        {
+                            Telemetry.BatteryVoltage = Math.Round(voltageMv / 1000.0, 1);
+                        }
+                        if (batteryRemaining >= 0 && batteryRemaining <= 100)
+                        {
+                            Telemetry.BatteryPercent = batteryRemaining;
+                        }
+                    }
+                    break;
+
+                case 24: // GPS_RAW_INT
+                    {
+                        int rawLat = BitConverter.ToInt32(buf, 8);
+                        int rawLon = BitConverter.ToInt32(buf, 12);
+                        byte fixType = buf[28];
+                        byte satellitesVisible = buf[29];
+
+                        if (satellitesVisible != 255)
+                        {
+                            Telemetry.Satellites = satellitesVisible;
+                        }
+
+                        Telemetry.GpsStatus = fixType switch
+                        {
+                            0 => "GPS YOK",
+                            1 => "FIX YOK",
+                            2 => "2D Fix",
+                            3 => "3D Fix",
+                            4 => "DGPS",
+                            5 => "RTK Float",
+                            6 => "RTK Fixed",
+                            _ => $"Fix ({fixType})"
+                        };
+
+                        Telemetry.HasGpsFix = fixType >= 2
+                            && (MapTelemetry.IsValidCoordinate(rawLat / 1e7, rawLon / 1e7)
+                                || MapTelemetry.IsValidCoordinate(Telemetry.Latitude, Telemetry.Longitude));
+                    }
+                    break;
+
+                case 30: // ATTITUDE
+                    {
+                        float rollRad = BitConverter.ToSingle(buf, 4);
+                        float pitchRad = BitConverter.ToSingle(buf, 8);
+                        float yawRad = BitConverter.ToSingle(buf, 12);
+
+                        if (float.IsFinite(rollRad))
+                        {
+                            Telemetry.RollDeg = Math.Round(rollRad * (180.0 / Math.PI), 1);
+                        }
+                        if (float.IsFinite(pitchRad))
+                        {
+                            Telemetry.PitchDeg = Math.Round(pitchRad * (180.0 / Math.PI), 1);
+                        }
+                        if (float.IsFinite(yawRad))
+                        {
+                            double yawDeg = NormalizeAngle360(yawRad * (180.0 / Math.PI));
+                            Telemetry.YawDeg = Math.Round(yawDeg, 1);
+                            Telemetry.HasHeading = true;
+                        }
+                    }
+                    break;
+
                 case 33: // GLOBAL_POSITION_INT
                     {
                         int lat = BitConverter.ToInt32(buf, 4);
                         int lon = BitConverter.ToInt32(buf, 8);
-                        int altMm = BitConverter.ToInt32(buf, 12);
                         int relativeAltMm = BitConverter.ToInt32(buf, 16);
                         short vx = BitConverter.ToInt16(buf, 20);
                         short vy = BitConverter.ToInt16(buf, 22);
                         short vz = BitConverter.ToInt16(buf, 24);
                         ushort hdg = BitConverter.ToUInt16(buf, 26);
 
-                        Telemetry.Latitude = lat / 1e7;
-                        Telemetry.Longitude = lon / 1e7;
+                        double latDeg = lat / 1e7;
+                        double lonDeg = lon / 1e7;
+                        Telemetry.Latitude = latDeg;
+                        Telemetry.Longitude = lonDeg;
                         Telemetry.AltitudeM = Math.Round(relativeAltMm / 1000.0, 1);
                         Telemetry.ClimbRateMps = Math.Round(-vz / 100.0, 1);
                         Telemetry.GroundSpeedMps = Math.Round(Math.Sqrt(vx * vx + vy * vy) / 100.0, 1);
-                        Telemetry.YawDeg = Math.Round(hdg / 100.0, 1);
 
-                        // hdg == UINT16_MAX (65535) → heading bilinmiyor
+                        bool validCoord = MapTelemetry.IsValidCoordinate(latDeg, lonDeg);
+                        Telemetry.HasGpsFix = validCoord;
+
+                        // hdg == UINT16_MAX (65535) → heading bilinmiyor; 655.4° göstermeyi engelle
+                        double hdgForFix = double.NaN;
+                        if (hdg != ushort.MaxValue)
+                        {
+                            double normalizedHdg = NormalizeAngle360(hdg / 100.0);
+                            hdgForFix = normalizedHdg;
+                            Telemetry.YawDeg = Math.Round(normalizedHdg, 1);
+                            Telemetry.HasHeading = true;
+                        }
+                        else
+                        {
+                            Telemetry.HasHeading = false;
+                        }
+
                         GlobalPositionReceived?.Invoke(new GpsFix(
-                            lat / 1e7,
-                            lon / 1e7,
+                            latDeg,
+                            lonDeg,
                             relativeAltMm / 1000.0,
-                            hdg == ushort.MaxValue ? double.NaN : hdg / 100.0,
+                            hdgForFix,
                             DateTime.UtcNow));
                     }
                     break;
@@ -241,57 +420,237 @@ namespace GokayNavControl.Services
                     {
                         float groundSpeed = BitConverter.ToSingle(buf, 4);
                         short heading = BitConverter.ToInt16(buf, 8);
-                        ushort throttle = BitConverter.ToUInt16(buf, 10);
                         float alt = BitConverter.ToSingle(buf, 12);
                         float climb = BitConverter.ToSingle(buf, 16);
 
-                        Telemetry.GroundSpeedMps = Math.Round(groundSpeed, 1);
-                        Telemetry.YawDeg = heading;
-                        Telemetry.AltitudeM = Math.Round(alt, 1);
-                        Telemetry.ClimbRateMps = Math.Round(climb, 1);
+                        if (float.IsFinite(groundSpeed))
+                        {
+                            Telemetry.GroundSpeedMps = Math.Round(groundSpeed, 1);
+                        }
+                        if (heading >= 0 && heading <= 360)
+                        {
+                            Telemetry.YawDeg = Math.Round(NormalizeAngle360(heading), 1);
+                            Telemetry.HasHeading = true;
+                        }
+                        if (float.IsFinite(alt))
+                        {
+                            Telemetry.AltitudeM = Math.Round(alt, 1);
+                        }
+                        if (float.IsFinite(climb))
+                        {
+                            Telemetry.ClimbRateMps = Math.Round(climb, 1);
+                        }
                     }
                     break;
 
-                case 1: // SYS_STATUS
+                case 77: // COMMAND_ACK
                     {
-                        ushort voltageMv = BitConverter.ToUInt16(buf, 14);
-                        sbyte batteryRemaining = (sbyte)buf[30];
+                        ushort command = BitConverter.ToUInt16(buf, 0);
+                        byte result = buf[2];
+                        string ackText = FormatCommandAck(command, result);
+                        Telemetry.LastCommandAckText = ackText;
+                        Log($"[ACK] {ackText}");
+                    }
+                    break;
 
-                        Telemetry.BatteryVoltage = Math.Round(voltageMv / 1000.0, 1);
-                        if (batteryRemaining >= 0 && batteryRemaining <= 100)
+                case 132: // DISTANCE_SENSOR
+                    {
+                        ushort currentDistanceCm = BitConverter.ToUInt16(buf, 8);
+                        if (currentDistanceCm > 0 && currentDistanceCm < ushort.MaxValue)
                         {
-                            Telemetry.BatteryPercent = batteryRemaining;
+                            Telemetry.UpdateLidarReading(Math.Round(currentDistanceCm / 100.0, 2));
+                        }
+                    }
+                    break;
+
+                case 251: // NAMED_VALUE_INT
+                    {
+                        int value = BitConverter.ToInt32(buf, 4);
+                        string name = Encoding.ASCII.GetString(buf, 8, 10).TrimEnd('\0').Trim();
+                        if (name.Equals("MODULE_MODE", StringComparison.OrdinalIgnoreCase)
+                            || name.Equals("ACTIVE_MOD", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Telemetry.ActiveModuleMode = value switch
+                            {
+                                1 => "MODE1",
+                                2 => "MODE2",
+                                3 => "MODE3",
+                                _ => "NONE"
+                            };
+                        }
+                    }
+                    break;
+
+                case 253: // STATUSTEXT
+                    {
+                        byte severity = buf[0];
+                        string text = Encoding.ASCII.GetString(buf, 1, Math.Min(50, buf.Length - 1)).TrimEnd('\0').Trim();
+                        if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            ParseStatusTextUpdates(text);
+                            Log($"[STATUSTEXT/{severity}] {text}");
                         }
                     }
                     break;
             }
         }
 
-        private void ParseJsonTelemetry(string json)
+        private bool ParseJsonTelemetry(string json)
         {
             try
             {
-                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
-                if (root.TryGetProperty("mode", out var m)) Telemetry.FlightMode = m.GetString() ?? Telemetry.FlightMode;
-                if (root.TryGetProperty("armed", out var arm)) Telemetry.IsArmed = arm.GetBoolean();
-                if (root.TryGetProperty("alt", out var a)) Telemetry.AltitudeM = a.GetDouble();
-                if (root.TryGetProperty("speed", out var s)) Telemetry.GroundSpeedMps = s.GetDouble();
-                if (root.TryGetProperty("battery", out var b)) Telemetry.BatteryPercent = b.GetInt32();
-                if (root.TryGetProperty("lidar_dist", out var ld)) Telemetry.LidarDistanceM = ld.GetDouble();
-                if (root.TryGetProperty("ai_tag", out var ai)) Telemetry.AiDetectionText = ai.GetString() ?? Telemetry.AiDetectionText;
-                if (root.TryGetProperty("yaw", out var y)) Telemetry.YawDeg = y.GetDouble();
-                if (root.TryGetProperty("lat", out var latEl) && root.TryGetProperty("lon", out var lonEl))
+                if (root.ValueKind != JsonValueKind.Object) return false;
+
+                if (root.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String)
+                    Telemetry.FlightMode = m.GetString() ?? Telemetry.FlightMode;
+
+                if (root.TryGetProperty("armed", out var arm) && (arm.ValueKind == JsonValueKind.True || arm.ValueKind == JsonValueKind.False))
+                    Telemetry.IsArmed = arm.GetBoolean();
+
+                if (root.TryGetProperty("alt", out var a) && a.TryGetDouble(out double altVal) && double.IsFinite(altVal))
+                    Telemetry.AltitudeM = altVal;
+
+                if (root.TryGetProperty("speed", out var s) && s.TryGetDouble(out double spdVal) && double.IsFinite(spdVal))
+                    Telemetry.GroundSpeedMps = spdVal;
+
+                if (root.TryGetProperty("battery", out var b) && b.TryGetInt32(out int batPct))
+                    Telemetry.BatteryPercent = Math.Clamp(batPct, 0, 100);
+
+                if (root.TryGetProperty("battery_v", out var bv) && bv.TryGetDouble(out double batV) && double.IsFinite(batV))
+                    Telemetry.BatteryVoltage = Math.Round(batV, 2);
+
+                if (root.TryGetProperty("satellites", out var sat) && sat.TryGetInt32(out int satCount) && satCount >= 0 && satCount != 255)
+                    Telemetry.Satellites = satCount;
+
+                if (root.TryGetProperty("gps_status", out var gs) && gs.ValueKind == JsonValueKind.String)
+                    Telemetry.GpsStatus = gs.GetString() ?? Telemetry.GpsStatus;
+
+                if (root.TryGetProperty("lidar_dist", out var ld) && ld.TryGetDouble(out double ldVal) && double.IsFinite(ldVal) && ldVal > 0 && ldVal < 655.35)
+                    Telemetry.UpdateLidarReading(Math.Round(ldVal, 2));
+
+                if (root.TryGetProperty("ai_tag", out var ai) && ai.ValueKind == JsonValueKind.String)
+                    Telemetry.AiDetectionText = ai.GetString() ?? Telemetry.AiDetectionText;
+
+                if (root.TryGetProperty("module_mode", out var modEl))
                 {
-                    double latVal = latEl.GetDouble();
-                    double lonVal = lonEl.GetDouble();
+                    if (modEl.ValueKind == JsonValueKind.Number && modEl.TryGetInt32(out int modInt))
+                        Telemetry.ActiveModuleMode = modInt.ToString();
+                    else if (modEl.ValueKind == JsonValueKind.String)
+                        Telemetry.ActiveModuleMode = modEl.GetString() ?? "NONE";
+                }
+
+                if (root.TryGetProperty("mission_phase", out var phaseEl) && phaseEl.ValueKind == JsonValueKind.String)
+                    Telemetry.MissionPhase = phaseEl.GetString() ?? Telemetry.MissionPhase;
+
+                if (root.TryGetProperty("yaw", out var y) && y.TryGetDouble(out double yawVal) && double.IsFinite(yawVal) && Math.Abs(yawVal - 655.35) > 0.1 && Math.Abs(yawVal - 65535) > 0.1)
+                {
+                    Telemetry.YawDeg = Math.Round(NormalizeAngle360(yawVal), 1);
+                    Telemetry.HasHeading = true;
+                }
+
+                if (root.TryGetProperty("lat", out var latEl) && root.TryGetProperty("lon", out var lonEl)
+                    && latEl.TryGetDouble(out double latVal) && lonEl.TryGetDouble(out double lonVal))
+                {
                     Telemetry.Latitude = latVal;
                     Telemetry.Longitude = lonVal;
-                    double hdgVal = root.TryGetProperty("hdg", out var hEl) ? hEl.GetDouble() : Telemetry.YawDeg;
+                    Telemetry.HasGpsFix = MapTelemetry.IsValidCoordinate(latVal, lonVal);
+
+                    double hdgVal = double.NaN;
+                    if (root.TryGetProperty("hdg", out var hEl) && hEl.TryGetDouble(out double rawHdg)
+                        && double.IsFinite(rawHdg) && Math.Abs(rawHdg - 655.35) > 0.1 && Math.Abs(rawHdg - 65535) > 0.1)
+                    {
+                        hdgVal = NormalizeAngle360(rawHdg);
+                        Telemetry.YawDeg = Math.Round(hdgVal, 1);
+                        Telemetry.HasHeading = true;
+                    }
+                    else if (Telemetry.HasHeading)
+                    {
+                        hdgVal = Telemetry.YawDeg;
+                    }
+
                     GlobalPositionReceived?.Invoke(new GpsFix(latVal, lonVal, Telemetry.AltitudeM, hdgVal, DateTime.UtcNow));
                 }
+
+                return true;
             }
-            catch { }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ParseStatusTextUpdates(string text)
+        {
+            string upper = text.ToUpperInvariant();
+
+            if (upper.Contains("MODE1") || upper.Contains("MODE_1") || upper.Contains("MODUL:1") || upper.Contains("MODULE=1"))
+            {
+                Telemetry.ActiveModuleMode = "MODE1";
+            }
+            else if (upper.Contains("MODE2") || upper.Contains("MODE_2") || upper.Contains("MODUL:2") || upper.Contains("MODULE=2"))
+            {
+                Telemetry.ActiveModuleMode = "MODE2";
+            }
+            else if (upper.Contains("MODE3") || upper.Contains("MODE_3") || upper.Contains("MODUL:3") || upper.Contains("MODULE=3"))
+            {
+                Telemetry.ActiveModuleMode = "MODE3";
+            }
+            else if (upper.Contains("MODULE:NONE") || upper.Contains("MODULE=NONE") || upper.Contains("ACTIVE_MOD:0") || upper.Contains("MODULE_MODE:0"))
+            {
+                Telemetry.ActiveModuleMode = "NONE";
+            }
+
+            foreach (string prefix in new[] { "PHASE:", "MISSION_PHASE:", "PHASE=", "FAZ:" })
+            {
+                int idx = upper.IndexOf(prefix, StringComparison.Ordinal);
+                if (idx >= 0)
+                {
+                    string rest = text[(idx + prefix.Length)..].Trim();
+                    int end = rest.IndexOfAny(new[] { ' ', ',', ';', '|' });
+                    string phase = end > 0 ? rest[..end] : rest;
+                    if (!string.IsNullOrWhiteSpace(phase))
+                    {
+                        Telemetry.MissionPhase = phase.ToUpperInvariant();
+                    }
+                    break;
+                }
+            }
+        }
+
+        private static string FormatCommandAck(ushort command, byte result)
+        {
+            string cmdName = command switch
+            {
+                20 => "RTL",
+                21 => "LAND",
+                22 => "TAKEOFF",
+                176 => "SET_MODE",
+                400 => "ARM/DISARM",
+                _ => $"CMD#{command}"
+            };
+
+            string resText = result switch
+            {
+                0 => "KABUL",
+                1 => "GEÇİCİ RED",
+                2 => "REDDEDİLDİ",
+                3 => "DESTEKLENMİYOR",
+                4 => "BAŞARISIZ",
+                5 => "İŞLENİYOR",
+                6 => "İPTAL",
+                _ => $"SONUÇ({result})"
+            };
+
+            return $"{cmdName}: {resText}";
+        }
+
+        private static double NormalizeAngle360(double deg)
+        {
+            double h = deg % 360.0;
+            if (h < 0) h += 360.0;
+            return h;
         }
 
         private string ResolveCustomMode(uint modeNum)
@@ -314,7 +673,7 @@ namespace GokayNavControl.Services
         // ================= KUMANDA PAKETİ (MANUAL_CONTROL - Msg 69) =================
         public async Task SendManualControlAsync(short pitch, short roll, short throttle, short yaw, ushort buttons = 0)
         {
-            if (_udpClient == null || !Telemetry.IsConnected) return;
+            if (_udpClient == null || !Telemetry.IsConnected || Telemetry.IsLinkLost) return;
 
             try
             {

@@ -49,7 +49,7 @@
     </ContentPage.Resources>
 
     <Grid>
-        <!-- 1. GOOGLE MAPS WEBVIEW KATMANI -->
+        <!-- 1. HARİTA WEBVIEW KATMANI (GOOGLE MAPS + ÇEVRİMDIŞI TAKTİK CANVAS) -->
         <WebView
             x:Name="MapWebView"
             HorizontalOptions="Fill"
@@ -82,15 +82,21 @@
                         StrokeShape="RoundRectangle 8">
                         <Label
                             x:Name="LblStatusBadge"
-                            Text="GPS BEKLENİYOR"
+                            Text="TAKTİK HARİTA"
                             FontSize="9"
                             FontAttributes="Bold"
-                            TextColor="#F59E0B" />
+                            TextColor="#00E5FF" />
                     </Border>
                 </HorizontalStackLayout>
 
-                <!-- Sağ Butonlar (Merkezle, Ayarlar) -->
+                <!-- Sağ Butonlar (Çevrimdışı Izgara Geçişi, Merkezle, Ayarlar) -->
                 <HorizontalStackLayout Grid.Row="0" Grid.Column="2" Spacing="6" VerticalOptions="Center">
+                    <Button
+                        x:Name="BtnOfflineToggle"
+                        Text="🧭 Izgara"
+                        Style="{StaticResource ActionBtn}"
+                        Clicked="OnBtnOfflineToggleClicked" />
+
                     <Button
                         x:Name="BtnRecenter"
                         Text="🎯 Merkezle"
@@ -228,7 +234,7 @@
                     </HorizontalStackLayout>
 
                     <Label
-                        Text="Harita takibi için bir Google Maps JavaScript API anahtarı gereklidir. Anahtarı buradan girebilir veya sisteminizde GOOGLE_MAPS_API_KEY ortam değişkenini tanımlayabilirsiniz."
+                        Text="Çevrimiçi uydu/harita görünümü için Google Maps JavaScript API anahtarı girebilirsiniz. Anahtar olmadan uygulama otomatik olarak 120 m geofence destekli çevrimdışı taktik ızgara haritasında çalışır."
                         FontSize="11"
                         TextColor="#94A3B8"
                         LineHeight="1.3" />
@@ -269,7 +275,7 @@
                         StrokeShape="RoundRectangle 8"
                         Padding="8">
                         <Label
-                            Text="🔒 Güvenlik Notu: İstemci tarafı web haritalarında API anahtarı ağ isteklerinde görünür. Üretimde Google Cloud konsolundan anahtarınızı yalnızca Maps JavaScript API ile sınırlandırın ve kota/bütçe uyarısı belirleyin."
+                            Text="🔒 Güvenlik Notu: Windows üzerinde anahtarınız DPAPI ile şifrelenerek saklanır. Düz metin JSON/Preferences kullanılmaz."
                             FontSize="10"
                             TextColor="#F59E0B"
                             LineHeight="1.25" />
