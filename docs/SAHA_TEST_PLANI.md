@@ -1,71 +1,77 @@
 # GÖKAY İHA TAKIMI — Kademeli Saha Test ve Doğrulama Planı
 
-Bu doküman; **28 kg MTOW Ana Taşıyıcı İHA** ve **Raspberry Pi 4 + Pixhawk 6C** donanımının masaüstü doğrulamasından tam görev uçuşuna kadar izlenecek **5 kademeli** saha test prosedürünü tanımlar.
+Bu doküman; **28 kg MTOW Quadcopter İHA** (**4 aktif + 2 yedek Hobbywing X8 G2**, **Raspberry Pi 4 4 GB**, **Pixhawk 6C**) donanımının masaüstü doğrulamasından modüler faydalı yük görev uçuşuna kadar izlenecek **4 kademeli** saha test prosedürünü tanımlar.
 
-> **Önemli Kural:** Bir kademedeki TÜM geçme kriterleri sağlanmadan ve kara kutu (`scripts/flight_report.py`) + otopilot logları incelenmeden bir sonraki kademeye geçilmez. Donanım ve saha ölçümlerine bağlı boşluklar `TODO(takım):` ile işaretlenmiştir.
-
----
-
-## Ortak Ön Koşullar (Her Kademe Öncesi)
-
-1. `python -B -m unittest discover -s tests -v` komutu hatasız (`OK`) geçmelidir.
-2. Raspberry Pi 4 üzerinde `bash scripts/run_rpi_benchmark.sh` çalıştırılmış, `achieved_hz >= 27.0 Hz`, `jitter_p95_ms < 5.0 ms`, `vcgencmd get_throttled == 0x0` ve SoC `< 75.0 °C` doğrulanmış olmalıdır (`TODO(takım): RPi üzerinde çalıştır`).
-3. [ARDUPILOT_FAILSAFE_PARAMETRELERI.md](ARDUPILOT_FAILSAFE_PARAMETRELERI.md) içindeki parametreler Pixhawk 6C'ye yüklenmiş ve `TODO(takım):` alanları sahada doğrulanmış olmalıdır.
-4. Güvenlik pilotu Herelink kumandasında acil müdahale anahtarını (`LOITER` / `ALT_HOLD` / `RTL`) el altında hazır tutmalıdır.
+> [!IMPORTANT]
+> **Doğrulama Sınırı (`ADR-010`):** Masaüstü `ctest` (ASan/UBSan/TSan) ve ArduPilot SITL/HIL testleri yalnızca mantıksal/protokol doğruluğunu kanıtlar; **gerçek donanım uçuşa elverişliliği yerine geçmez**. Bir kademedeki tüm geçme kriterleri ve kara kutu + ArduPilot `.bin` logları onaylanmadan bir sonraki kademeye geçilmez. Donanım/saha ölçümlerine bağlı açık kalemler `TODO(takım):` ile işaretlenmiştir.
 
 ---
 
-## Kademe (a) — Pervanesiz Bench (Props-Off)
+## Ortak Ön Koşullar ve Donanım BOM Kontrolü (Her Kademe Öncesi)
+
+1. **Native C11/C++20 Test Kapısı:** Linux/WSL üzerinde `ctest` (`ASan+UBSan` ve `TSan` dahil tüm birim testleri, `test_module_interface` ve `gokay_safetyd` sembol/ABI kontrolleri) `%100` geçmelidir.
+2. **Python Simülasyon Regresyonu (PC-Only):** `python -B -m unittest discover -s tests -v` hatasız (`OK`) geçmelidir.
+3. **Raspberry Pi 4 Hedef Ölçümleri:** RPi 4 üzerinde `isolcpus=domain,managed_irq,3 nohz_full=3 rcu_nocbs=3 irqaffinity=0` aktifken `SCHED_FIFO` hiyerarşisi (`gokay_safetyd 80 > pixhawk_mavlink 65 > flight_core 60`), `achieved_hz >= 30 Hz` (hedef `50–100 Hz`), `jitter_p95_ms < 5.0 ms`, `vcgencmd get_throttled == 0x0` ve `SoC < 75.0 °C` ölçülmüş olmalıdır (`TODO(takım): RPi 4 üzerinde ölç`).
+4. **Quadcopter, Güç & Sensör BOM Mutabakatı (`ADR-009`, [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx), [ee info.txt](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/ee%20info.txt)):**
+   - **İtki Sistemi:** **4 aktif + 2 yedek Hobbywing X8 G2** entegre motor/ESC/pervane ünitesi (Quadcopter — `sema2.png` ile uyumlu); Pixhawk 6C `.param` dosyasında `FRAME_CLASS = 1` / `FRAME_TYPE` (Quad X/+) ve `kDefaultMotorCount = 4U` (`MAX_ESC_CHANNELS = 8` ABI rezervi) doğrulanmış olmalıdır.
+   - **Batarya & Güç Sistemi:** **Aspilsan INR18650A28** (`3.7 V`, `2800 mAh` Li-Ion) — `96` aktif `[12S8P]` + `48` yedek (`144` toplam hücre; `44.4 V` nominal, `50.4 V` tam şarj, `22.4 Ah` / `~994.6 Wh`); **Matek FCHUB-12S V2** PDB; **Matek MikroBEC (`5V/12V`)** (`1` aktif + `1` yedek — RPi 4 + Pixhawk birleşik 5V akım bütçesi sahada doğrulanacaktır); **12S→9V–12V 2A BEC + 12S LC Filter** (VTX).
+   - **KRİTİK BMS UYARISI (`XR 6S 30A`, 2 adet):** `30 A` sürekli deşarj limiti, 28 kg `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) **çok altındadır** ve iki 6S BMS'in 12S seride uçuşta kullanılması ani güç kesintisi riski taşır! Saha uçuşu öncesi `XR 6S 30A` yalnız şarj/dengeleme devresine alınmalı veya yüksek akımlı / BMS-bypass deşarj hattı doğrulanmalıdır (`TODO(takım): donanım ekibi onayı`).
+   - **Navigasyon Sensörleri:** **Holybro U-blox ZED-F9P** + harici pusula, **Benewake TFmini-S / TF02-Pro** (tek noktalı LiDAR, `0x59 0x59` / `DISTANCE_SENSOR`) ve **HereFlow / PMW3901** (DroneCAN). *(Not: BOM'da 24 GHz radar, 360° LiDAR ve FLIR Lepton yoktur.)*
+   - **Kumanda & RC Alıcı:** Yer kumandası **RadioMaster Boxer CC2500** (`ee info.txt` satır 20: `+ İHA tarafı RC Alıcı`); kesin alıcı modeli/protokolü (FrSky D8/D16 veya Futaba S-FHSS SBUS) ve `FS_THR_VALUE` eşiği kalibrasyonda/sahada kaydedilmelidir (`TODO(takım):`). Güvenlik pilotu acil müdahale anahtarını (`LOITER` / `ALT_HOLD` / `RTL`) el altında hazır tutmalıdır.
+
+---
+
+## Kademe (a) — Pervanesiz Bench (`Props-Off`, C11 `gokay_safetyd` + UART Tahkim)
 
 ### Amaç
-Motor pervaneleri tamamen sökülü haldeyken görev bilgisayarı (RPi 4), Pixhawk 6C, sensörler, WGM46-A kepçe servosu ve çift katmanlı Watchdog / `mavlink_proc` güvenlik zincirinin fiziksel kablolama üzerinde doğrulanması.
+Tüm motor pervaneleri sökülü haldeyken RPi 4, Pixhawk 6C, sensörler, modüler faydalı yük röle/MOSFET/servo çıkışı ve C11 `gokay_safetyd` (`<= 200 ms`) + `pixhawk_mavlink` UART tek-yazıcı tahkiminin fiziksel kablolama üzerinde doğrulanması.
 
 ### Güvenlik Kontrol Listesi
-- [ ] Tüm 4x Hobbywing X8 motorundaki pervaneler fiziksel olarak sökülmüş ve vidalar kontrol edilmiş.
-- [ ] 12S batarya / güç kaynağı akım sınırlaması ve acil güç kesici (kill switch) hazır.
-- [ ] WGM46-A kepçe mekanizması boşta, servo kolu `1100 PWM` kilit konumunda.
-- [ ] `TODO(takım):` Pixhawk 6C <-> RPi 4 UART/USB portu (`/dev/ttyAMA0` veya `/dev/ttyACM0`, baud `921600`) bağlandı ve `discover_pixhawk_ports()` ile doğrulandı.
+- [ ] Aktif **4× Hobbywing X8 G2** ünitesindeki pervaneler fiziksel olarak sökülmüş ve şaft/vida güvenliği kontrol edilmiş.
+- [ ] 12S güç kaynağı akım sınırlaması, `Matek FCHUB-12S V2` PDB + `Matek MikroBEC` 5V rayı ölçümü (`>= 4.95 V` yük altında, `vcgencmd get_throttled == 0x0`) ve acil güç kesici (kill switch) hazır.
+- [ ] Modüler faydalı yük güç hattı (röle / MOSFET / servo UBEC) fiziksel olarak güvenli/kilitli (`LOW`) konumda.
+- [ ] `TODO(takım):` Pixhawk 6C TELEM2 <-> RPi 4 UART (`/dev/ttyAMA0`, baud `921600`) bağlantısı ve `flock(LOCK_EX | LOCK_NB)` + `ioctl(TIOCEXCL)` tek-yazıcı kilidi doğrulandı.
 
 ### Uygulanacak Testler ve Geçme Kriterleri
-1. `python scripts/hardware_bench_verify.py --port <PORT> --mode multiprocess --test-cable-pull --report-out storage/logs/bench_verify.md` çalıştırılır.
-2. **Geçme Kriterleri:**
-   - MAVLink `TIMESYNC` RTT `count >= 10` ve `P95 < 15 ms` (`TODO(takım):` fiziksel UART RTT değerini kaydet).
-   - Tüm sensör akışları (`HEARTBEAT`, GPS, 24 GHz Radar, LiDAR, ESC, `SYS_STATUS`) alınıyor.
-   - RPi `flight_core_proc` durdurulduğunda / kablo çekildiğinde **≤ 250 ms** içinde `watchdog_proc` + `mavlink_proc` `LOITER` + `1100 PWM` güvenli moda geçer.
-   - `SERVO9` geri bildirimi varsayılan ve acil durumda `1100 PWM` (±20 PWM) kalır; `RELEASE_IKA` şartları sağlanmadan asla `1900 PWM`'e geçmez.
-   - `TODO(takım):` Herelink RC kapatma (`FS_THR_ENABLE`) ve RPi güç kesme (`FS_GCS_ENABLE`) testlerinde Pixhawk donanım failsafe'i QGC/Mission Planner'da doğrulanır.
+1. **RPi 4 Bench Testi (`gokay_safetyd` `<= 200 ms`):**
+   - **Durum A (`flight_core` `SIGSTOP` / `SIGKILL`):** `flight_core` durdurulduğunda `gokay_safetyd` **`<= 200 ms`** içinde faydalı yük röle GPIO'sunu `LOW` yapar ve `0x04 SHM_EMERGENCY_OVERRIDE` üzerinden `pixhawk_mavlink`'e `MAV_CMD_NAV_LOITER_UNLIM` + `v=0` bastırır.
+   - **Durum B (`pixhawk_mavlink` `SIGSTOP` / `SIGKILL`):** `0x0C SHM_MAVLINK_HEARTBEAT` `> 200 ms` kesildiğinde `gokay_safetyd` önce röle GPIO'sunu `LOW` yapar, ardından `mavlink_pid`'ye `SIGKILL` gönderip `ESRCH` doğruladıktan sonra `/dev/ttyAMA0` portunu devralarak statik bayt `LOITER` gönderir.
+   - **Kurtarma Kararlılığı:** `flight_core` yeniden başlatıldığında `gokay_safetyd` ilk karede kilidi açmaz; ardışık **10 geçerli döngü (`50 ms`)** CRC32 + `seq` + `CLOCK_MONOTONIC_RAW` doğrulaması sonrası normale döner.
+2. **Sensör & `IModuleProfile` Bench Doğrulaması:**
+   - ZED-F9P, TFmini-S/TF02-Pro, HereFlow, `4×` ESC telemetri ve `SYS_STATUS` akışları `SHM` üzerinde taze ve CRC32 hatasız alınır.
+   - `ModuleMode::None` (`SafeIdleProfile`) iken faydalı yük çıkışı `%100 LOW` kalır; `ARMED` durumunda mod değiştirme talepleri `ModeChangeResult::RejectedArmed` ile reddedilir.
+3. `TODO(takım):` RadioMaster Boxer CC2500 + İHA tarafı RC alıcı kapatma (`FS_THR_ENABLE`) ve RPi UART kablo çekme (`FS_GCS_ENABLE`, `GUID_TIMEOUT`) testlerinde Pixhawk Katman 3 donanım failsafe'i QGC/Mission Planner'da doğrulanır.
 
 ### Kaydedilecek Log ve Video
-- `storage/logs/bench_verify.md` + `gokay_multiprocess.db` + `scripts/flight_report.py` çıktısı.
-- WGM46-A servo kolu ve Pixhawk LED/QGC ekranını gösteren bench videosu.
+- SQLite kara kutu `.db` + bench doğrulama raporu + `gokay_safetyd` zamanlama ölçüm çıktısı (`<= 200 ms` kanıtı).
+- Röle/MOSFET/servo LED'i ve Pixhawk QGC ekranını gösteren bench videosu.
 
 ---
 
-## Kademe (b) — Bağlı (Tethered) Hover
+## Kademe (b) — Bağlı (`Tethered`) Hover
 
 ### Amaç
-Pervaneler takılı halde, İHA emniyet halatı (tether) ile sınırlı bir alanda ilk kez yerden kesilip ağırlık merkezi, titreşim, PID tepkisi, 12S voltaj düşümü ve manuel/otonom mod geçişinin doğrulanması.
+4× pervane takılı halde, İHA emniyet halatı (tether) ile sınırlı alanda yerden kesilip quadcopter ağırlık merkezi, titreşim, PID tepkisi, `12S8P` Aspilsan voltaj düşümü ve RPi 4 termal/RT kararlılığının doğrulanması.
 
 ### Güvenlik Kontrol Listesi
-- [ ] Pervane yönleri, somun torkları ve motor dönüş yönleri kontrol edildi (`TODO(takım):` motor sırası 1-4 doğrulandı).
-- [ ] Emniyet halatı (tether) maksimum yükselme (`~2.0 m`) ve yatay hareketi sınırlayacak biçimde şasiye güvenli bağlandı; halatın pervanelere dolanma riski yok.
-- [ ] Test sahası en az `15 m` yarıçapında insansız ve engelsiz güvenlik şeridiyle çevrili.
-- [ ] Güvenlik pilotu göz temasında ve `ALT_HOLD` / `LOITER` devralma modunda hazır.
+- [ ] **4× Hobbywing X8 G2** dönüş yönleri, pervane yönleri (`CW/CCW`) ve motor sıralaması (`1..4`) kontrol edildi (`TODO(takım):` motor sırası 1–4 doğrulandı).
+- [ ] `XR 6S 30A` BMS'in ana itki deşarj hattında akım darboğazı/kesinti oluşturmadığı donanım ekibince teyit edildi.
+- [ ] Emniyet halatı (tether) maksimum yükselme (`~2.0 m`) ve yatay hareketi sınırlayacak biçimde şasiye bağlandı; pervanelere dolanma riski yok.
+- [ ] Test sahası en az `15 m` yarıçapında insansız ve engelsiz güvenlik şeridiyle çevrili; güvenlik pilotu Boxer CC2500 üzerinde `ALT_HOLD` / `LOITER` devralma modunda hazır.
 
 ### İptal (Abort) Kriterleri
 - Aşırı titreşim (ArduPilot EKF/IMU clipping veya kontrolsüz salınım).
-- 12S voltajın hover'da `43.2 V` altına ani çökmesi veya ESC aşırı akım/ısınma uyarısı.
-- Halat gerilmesi veya herhangi bir komut gecikmesi/sapması.
+- 12S voltajın hover'da `43.2 V` (`3.60 V/hücre`) altına ani çökmesi veya 4× ESC toplam akımında/PDB sıcaklığında aşırı yükselme.
+- Halat gerilmesi, `vcgencmd get_throttled != 0x0` veya komut gecikmesi.
 
 ### Geçme Kriterleri
 - [ ] En az `60 s` kararlı `LOITER` hover; konum sapması `< 1.0 m`, pitch/roll `< 8°`.
 - [ ] `GUIDED` modunda küçük adım komutlarına (`0.5 m/s`) kararlı tepki ve sıfır hız komutunda durma.
-- [ ] RPi 4 SoC sıcaklığı `< 75.0 °C`, `vcgencmd get_throttled == 0x0`, `FlightCore` aktif `achieved_hz >= 27.0 Hz`.
-- [ ] `TODO(takım):` Hover gaz yüzdesi (`%`) ve akım çekişi (A) kaydedildi (`TODO(takım):` 28 kg konfigürasyonunda ölç).
+- [ ] RPi 4 SoC sıcaklığı `< 75.0 °C`, `vcgencmd get_throttled == 0x0`, `flight_core` aktif `>= 30 Hz` (hedef `50–100 Hz`), `enable_tvout=1` (Rush Tank Solo VTX) açık/kapalı benchmarkı kaydedildi.
+- [ ] `TODO(takım):` 4× quadcopter hover gaz yüzdesi (`%`) ve `12S8P` akım çekişi (`A`) kaydedildi.
 
 ### Kaydedilecek Log ve Video
-- SQLite kara kutu (`storage/logs/*.db`) + `scripts/flight_report.py` raporu.
-- ArduPilot DataFlash `.bin` logu (EKF, VIBE, BAT, RCOU).
+- SQLite kara kutu (`*.db`) + ArduPilot DataFlash `.bin` logu (`EKF`, `VIBE`, `BAT`, `RCOU` ch 1–4).
 - Geniş açı yer kamerası videosu + GCS ekran kaydı.
 
 ---
@@ -73,60 +79,51 @@ Pervaneler takılı halde, İHA emniyet halatı (tether) ile sınırlı bir alan
 ## Kademe (c) — Serbest Hover ve RTL
 
 ### Amaç
-Bağsız açık alanda kalkış, kısa rota (`CRUISE_TO_TARGET`), 24 GHz Radar + LiDAR + RTK GPS füzyonu ve `RTL` / otomatik iniş (`PRECISION_LANDING` -> `COMPLETED`) zincirinin doğrulanması.
+Bağsız açık alanda kalkış, kısa rota (`CRUISE_TO_TARGET`), **ZED-F9P RTK GPS + TFmini-S/TF02-Pro + HereFlow + IMU** sensör füzyonu ve `RTL` / otomatik iniş (`PRECISION_LANDING` -> `COMPLETED`) zincirinin doğrulanması.
 
 ### Güvenlik Kontrol Listesi
 - [ ] Kademe (b) loglarında IMU clipping, batarya voltaj çökmesi veya `WATCHDOG_TIMEOUT` anomalisi bulunmadığı onaylandı.
 - [ ] Geofence (`FENCE_RADIUS = 120 m`, `FENCE_ALT_MAX = 45 m` — veya yarışma sahası limiti `TODO(takım): sahada doğrula`) aktif.
-- [ ] RTK GPS 3D Fix / `HDOP <= 1.5` doğrulandı.
+- [ ] ZED-F9P 3D Fix / `HDOP <= 1.5` doğrulandı.
 - [ ] Gözlemci (spotter) + yangın tüpü + ilk yardım çantası sahada hazır.
 
 ### İptal (Abort) Kriterleri
-- Pilot kumandasında beklenmeyen gecikme, GPS glitch/EKF variance yükselmesi, veya `MAVLINK_LINK_LOST`.
-- Rüzgar hızının İHA güvenli zarfını aşması (`TODO(takım):` İHA azami rüzgar limiti).
+- Pilot kumandasında beklenmeyen gecikme, GPS glitch/EKF variance yükselmesi veya `MAVLINK_LINK_LOST`.
+- Rüzgar hızının İHA güvenli zarfını aşması (`TODO(takım):` azami rüzgar limiti).
 
 ### Geçme Kriterleri
 - [ ] `TAKEOFF -> CRUISE_TO_TARGET -> RETURN_TO_HOME -> PRECISION_LANDING -> COMPLETED` geçişleri hatasız tamamlanır.
 - [ ] `RTL` komutundan sonra HOME noktasına yatay sapma `< 1.5 m` içinde otonom dönüş ve güvenli teker koyma.
-- [ ] Pilot müdahale (`PILOT` öncelik 100) testi: pilot çubuğa dokunduğu anda anlık devralma.
-- [ ] Uçuş sonunda `scripts/flight_report.py` içinde istenmeyen `CRITICAL` güvenlik olayı `0`.
+- [ ] Pilot müdahale (`PILOT` öncelik 100) testi: Boxer CC2500 çubuğuna dokunulduğu anda anlık devralma.
+- [ ] Uçuş sonunda SQLite kara kutuda istenmeyen `CRITICAL` güvenlik olayı `0`.
 
 ### Kaydedilecek Log ve Video
-- SQLite kara kutu `.db` + `scripts/flight_report.py` + `scripts/explain_flight_decisions.py` çıktısı.
-- ArduPilot `.bin` + FPV RTSP kaydı + saha videosu.
+- SQLite kara kutu `.db` + ArduPilot `.bin` + FPV RTSP (`8554`) kaydı + saha videosu.
 
 ---
 
-## Kademe (d) — Yüksüz Bırakma (WGM46-A Mekanizma Doğrulama)
+## Kademe (d) — Modüler Faydalı Yük Saha Doğrulaması (`IModuleProfile`)
 
 ### Amaç
-İKA takılı değilken (veya eşit boyutlu/yumuşak dummy yükle) `TARGET_VERIFY -> DESCEND_AND_ALIGN -> RELEASE_IKA` akışının, 5 şartlı bırakma onayının (`alt <= 0.35 m`, `|vz| <= 0.20 m/s`, `tilt <= 8°`, `servo == 1900 PWM`, ayrılma onayı) ve tek-denemelik kilidin sahada doğrulanması.
+Eski İKA/WGM46-A bırakma aşaması yerine, [MODULER_SISTEM_MIMARISI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/MODULER_SISTEM_MIMARISI.md) kapsamındaki modüler faydalı yük profillerinin (`ModuleMode::None`, `Mode1`, `Mode2`, `Mode3` ve genişletilebilir `profile_id >= 4`) ve `PAYLOAD_ARM_INTERLOCK` kilidinin sahada doğrulanması. *(Fiziksel NFC okuyucu çip/bus/pinout donanım ekibi tarafından BOM'a işlenene kadar modül seçimi `SIM_FILE`/konfigürasyon sağlayıcısı ile yapılır; `ARMED` iken mod değişimi kapalıdır.)*
 
 ### Güvenlik Kontrol Listesi
-- [ ] İniş/bırakma noktası görsel hedefi (ArUco / pist / termal işaretçi) yere sabitlendi.
-- [ ] Yüksek irtifa (`> 0.35 m`) sahte bırakma kilidi Kademe (a)'da doğrulanmış durumda.
-- [ ] İniş alanı çevresinde en az `10 m` güvenlik çemberi boş.
+- [ ] Aktif modül mekanik/elektriksel bağlantısı (4-pin konnektör / `GX12-4` + `12S→5V 3A` UBEC / `12S→12V 5A` Buck + koruma sigortaları ve TVS/diyot) kontrol edildi.
+- [ ] Uçuş öncesi `DISARMED` konumunda seçilen profil (`MODE1` / `MODE2` / `MODE3`) doğrulandı; `ARMED` sonrası mod kilidi teyit edildi.
+- [ ] Test alanı çevresinde en az `10–15 m` güvenlik çemberi boş (ilaçlama testinde **yalnızca temiz su** kullanılır).
 
 ### İptal (Abort) Kriterleri
-- Hedef üzerinde yatay salınım (`> 0.5 m`) veya sert alçalma (`|vz| > 0.5 m/s` yere `1 m` kala).
-- `SafetyInterlock` beklenmeyen ret/açma davranışı.
+- Zarf ihlali (`altitude_agl_m`, `tilt_deg`, `|vz|`) veya sensör/watchdog hatasında aktüatörün anında kesilmemesi.
+- Sıvı/yük salınımı kaynaklı kontrolsüz salınım veya beklenmeyen akım çekişi.
 
 ### Geçme Kriterleri
-- [ ] `TargetVerifier` 3 ardışık karede hedefi doğrular (`TARGET_VERIFIED`).
-- [ ] Drone `0.35 m` altına kontrollü inip yatay hata `<= 0.18 m` içine oturduğunda kepçe `1900 PWM`'e açılır.
-- [ ] Açılma sonrası `RETURN_TO_HOME` fazında kepçe tekrar `1100 PWM` kilitlenir ve ikinci deneme engellenir.
+- [ ] **`SAFE_IDLE` (`ModuleMode::None`):** Tüm uçuş boyunca aktüatör/röle/MOSFET/servo çıkışı `%100 LOW` kalır.
+- [ ] **`MODE1` (Gaz Tespiti):** `0.5–30 m`, `tilt <= 20°`, `|vz| <= 1.5 m/s` zarfında 5V mikro vakum pompası çalışır; MQ-4 + BME680 (ADS1115 I2C) okumaları kara kutuya kaydedilir; zarf dışına çıkıldığında pompa anında durur.
+- [ ] **`MODE2` (Zirai İlaçlama — Temiz Su ile):** `1.0–10 m`, `tilt <= 15°`, `|vz| <= 1.0 m/s` zarfında `AOD4184/IRF520` MOSFET üzerinden `FL-2203` pompa ve `YF-S401` debimetre akışı doğrulanır; `> 10 m` veya eğim/watchdog ihlalinde MOSFET anında `LOW` kesilir.
+- [ ] **`MODE3` (Arazi Tohumlama — `SeedingPayloadProfile`):** `0.2–15 m`, `tilt <= 12°`, `|vz| <= 0.8 m/s` zarfında `EMAX ES08MD II` dijital servo tahriki ve `Vishay TCST2103`/`ITR9606` yarık optokuplör geri bildirimi doğrulanır; zarf dışı veya watchdog ihlalinde bırakma anında kilitlenir.
+- [ ] **`profile_id >= 4` (YG Hattı Korozyon Uzaklaştırma):** `TODO(takım):` `PARÇA.docx` içindeki boş YG Korozyon alt BOM'u doldurulduğunda ilgili aktüatör (`kCorrosionTool`) ve güvenlik zarfı sahada doğrulanır.
+- [ ] `TODO(takım):` Fiziksel NFC okuyucu çipi (`PN532`/`RC522` vb.), bus ve pinout BOM'a işlendiğinde `GOKAY_MODULE_PROVIDER_HW_NFC` okuma/kopma testi eklenir.
 
 ### Kaydedilecek Log ve Video
-- SQLite kara kutu `.db` (`decision_audit` ve `final_commands` tablolarında `claw_open_approved=1` ve `claw_pwm=1900` kanıtı).
-- Aşağı bakan FPV kamera kaydı + yakın çekim kepçe videosu.
-
----
-
-## Kademe (e) — İKA ile Bırakma (Tam Entegre Görev)
-
-> **Durum:** `TODO(takım): İKA görevi askıda / iptal olabilir.` İKA alt projesi kesinleştirildiğinde aşağıdaki maddeler doldurulup uygulanacaktır:
-
-- [ ] `TODO(takım):` 8 kg İKA mekanik bağlama ve ağırlık merkezi (CoG) ölçümü (İKA takılıyken ve ayrıldıktan sonra trim dengesi).
-- [ ] `TODO(takım):` İKA bırakma sonrası yük ayrılma switch / gerilim sensörü (`PixhawkBridge.confirm_payload_separated()`) saha doğrulaması.
-- [ ] `TODO(takım):` İKA otonom sürüş başlangıç el sıkışması (`docs/IKA_GEREKSINIMLERI.md`) ve acil durdurma testi.
-- [ ] `TODO(takım):` Uçtan uca tam görev (kalkış -> hedef tespiti -> alçalma -> İKA bırakma -> İKA görevi -> İHA RTL & iniş) kaydı.
+- SQLite kara kutu `.db` (`active_module_mode`, `interlock_state`, `payload_act_approved` ve sensör/debimetre/optokuplör kayıtları).
+- Aşağı bakan kamera/FPV kaydı + yerden yakın çekim doğrulama videosu.
