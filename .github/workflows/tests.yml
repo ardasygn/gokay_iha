@@ -37,3 +37,121 @@ jobs:
       - name: Run pytest with coverage report
         run: |
           python -m pytest --cov=core --cov=control --cov=algorithms --cov=vision --cov=config --cov=storage --cov-report=term-missing
+
+  cpp-desktop-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install C/C++ build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libgtest-dev binutils libzmq3-dev pkg-config
+
+      - name: Verify zero forbidden legacy payload symbols in c/ and cpp/
+        run: |
+          if grep -riE '\b(ika|release_ika|wgm46[a-z0-9_-]*)\b' c/ cpp/; then
+            echo "ERROR: Forbidden legacy symbol found in c/ or cpp/"
+            exit 1
+          fi
+
+      - name: Configure and build x64 native core
+        run: |
+          cmake -S . -B /tmp/gokay_build_x64 -G Ninja \
+            -DGOKAY_BUILD_RPI_HW=OFF \
+            -DGOKAY_BUILD_TESTS=ON \
+            -DGOKAY_ENABLE_SANITIZERS=OFF \
+            -DGOKAY_ENABLE_TSAN=OFF
+          cmake --build /tmp/gokay_build_x64 --parallel
+
+      - name: Run CTest (x64)
+        run: |
+          ctest --test-dir /tmp/gokay_build_x64 --output-on-failure
+
+      - name: Verify libgokay_c_abi.a has zero heap and zero zmq symbols
+        run: |
+          nm -u /tmp/gokay_build_x64/libgokay_c_abi.a
+          if nm -u /tmp/gokay_build_x64/libgokay_c_abi.a | grep -Eq '^[[:space:]]*U[[:space:]]+(malloc|calloc|realloc|free|zmq_.*)$'; then
+            echo "ERROR: Forbidden heap or zmq symbol found in libgokay_c_abi.a"
+            exit 1
+          fi
+
+      - name: Configure and build x64 with ASan and UBSan
+        run: |
+          cmake -S . -B /tmp/gokay_build_asan -G Ninja \
+            -DGOKAY_BUILD_RPI_HW=OFF \
+            -DGOKAY_BUILD_TESTS=ON \
+            -DGOKAY_ENABLE_SANITIZERS=ON \
+            -DGOKAY_ENABLE_TSAN=OFF
+          cmake --build /tmp/gokay_build_asan --parallel
+
+      - name: Run CTest (ASan + UBSan)
+        run: |
+          ctest --test-dir /tmp/gokay_build_asan --output-on-failure
+
+      - name: Configure and build x64 with TSan
+        run: |
+          cmake -S . -B /tmp/gokay_build_tsan -G Ninja \
+            -DGOKAY_BUILD_RPI_HW=OFF \
+            -DGOKAY_BUILD_TESTS=ON \
+            -DGOKAY_ENABLE_SANITIZERS=OFF \
+            -DGOKAY_ENABLE_TSAN=ON
+          cmake --build /tmp/gokay_build_tsan --parallel
+
+      - name: Run CTest (TSan)
+        run: |
+          # Uninstrumented system libzmq.so.5 triggers false-positive TSan reports in ZMQbg/IO;
+          # test_zmq_control_bus is covered in full by x64 and ASan+UBSan runs above.
+          setarch x86_64 -R ctest --test-dir /tmp/gokay_build_tsan -E '^test_zmq_control_bus$' --output-on-failure
+
+  cpp-arm64-cross:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM64 cross-compilation toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu libgtest-dev
+
+      - name: Cross-compile for Raspberry Pi 4 (AArch64)
+        run: |
+          cmake -S . -B /tmp/gokay_build_arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-rpi4.cmake \
+            -DGOKAY_BUILD_RPI_HW=ON \
+            -DGOKAY_BUILD_TESTS=ON
+          cmake --build /tmp/gokay_build_arm64 --parallel
+
+      - name: Verify AArch64 ELF architecture and zero heap/zmq symbols in C11 ABI
+        run: |
+          aarch64-linux-gnu-readelf -h /tmp/gokay_build_arm64/test_shm_abi_c | tee /tmp/arm64_elf.txt
+          grep -q "Machine:[[:space:]]*AArch64" /tmp/arm64_elf.txt
+          aarch64-linux-gnu-nm -u /tmp/gokay_build_arm64/libgokay_c_abi.a
+          if aarch64-linux-gnu-nm -u /tmp/gokay_build_arm64/libgokay_c_abi.a | grep -Eq '^[[:space:]]*U[[:space:]]+(malloc|calloc|realloc|free|zmq_.*)$'; then
+            echo "ERROR: Forbidden heap or zmq symbol found in ARM64 libgokay_c_abi.a"
+            exit 1
+          fi
+
+  dotnet-yki-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDKs
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            11.0.x
+
+      - name: Build aikamera (WPF .NET 9)
+        run: |
+          dotnet build apps/aikamera/0_source/aikamera.csproj -c Release
+
+      - name: Install MAUI Windows workload and build GokayNavControl
+        run: |
+          dotnet workload install maui-windows
+          dotnet build apps/GokayNavControl/GokayNavControl.csproj -c Release -f net11.0-windows10.0.19041.0
