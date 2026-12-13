@@ -81,7 +81,7 @@ namespace aikamera.motorlar
         {
             try
             {
-                HttpClientSecurityHelper.AddSecurityHeaders(_client, "12345");
+                // HttpClientSecurityHelper.AddSecurityHeaders(_client, ""); // backend api şifreleme geliştirilecek
 
                 var formVerileri = new FormUrlEncodedContent(new[]
                 {
@@ -111,7 +111,7 @@ namespace aikamera.motorlar
             SonHataMesaji = string.Empty;
             try
             {
-                HttpClientSecurityHelper.AddSecurityHeaders(_client, "12345");
+                // HttpClientSecurityHelper.AddSecurityHeaders(_client, ""); // backend api şifreleme geliştirilecek
 
                 var formVerileri = new FormUrlEncodedContent(new[]
                 {
@@ -154,7 +154,7 @@ namespace aikamera.motorlar
             SonHataMesaji = string.Empty;
             try
             {
-                HttpClientSecurityHelper.AddSecurityHeaders(_client, "12345");
+                // HttpClientSecurityHelper.AddSecurityHeaders(_client, ""); // backend api şifreleme geliştirilecek
 
                 var formVerileri = new FormUrlEncodedContent(new[]
                 {

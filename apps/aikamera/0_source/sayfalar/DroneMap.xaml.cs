@@ -13,6 +13,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using aikamera.motorlar;
 using Microsoft.Web.WebView2.Core;
 using static MAVLink;
 
@@ -22,6 +23,13 @@ namespace sayfalar
     {
         private const int MaxTrackPoints = 500;
         private const double MinSpacingM = 0.5;
+        private const string MapsApiDpapiFile = "maps_api.dpapi";
+
+        private sealed class MapsConfigModel
+        {
+            public string? ApiKey { get; set; }
+            public string? MapId { get; set; }
+        }
 
         private readonly DispatcherTimer _updateTimer;
         private readonly List<(double Lat, double Lon)> _trackPoints = new(MaxTrackPoints + 1);
@@ -31,13 +39,19 @@ namespace sayfalar
         private bool _isMapInitialized;
         private bool _isUpdating;
         private bool _suppressFollowEvent;
+        private bool _suppressProfileEvent;
         private bool _forceFullTrack = true;
+        private bool _isOfflineMapActive;
+        private bool? _manualOfflinePreferred;
         private long _totalTrackAdded;
         private long _lastReportedTotal;
 
         // Anlık Telemetri Verileri
         private double _lat;
         private double _lon;
+        private double _homeLat;
+        private double _homeLon;
+        private bool _hasHome;
         private double _altM;
         private double _speedMps;
         private double _headingDeg;
@@ -64,12 +78,63 @@ namespace sayfalar
             Loaded += OnWindowLoaded;
             Closed += OnWindowClosed;
 
+            InitializeConnectionProfileSelector();
+            ConnectionProfileManager.ActiveProfileChanged += OnActiveProfileChanged;
+
             // DroneControlWindow'dan gelen paylaşılan telemetriye abone ol
             DroneTelemetryBroker.TelemetryUpdated += OnExternalTelemetryUpdated;
         }
 
+        private void InitializeConnectionProfileSelector()
+        {
+            _suppressProfileEvent = true;
+            try
+            {
+                CmbConnectionProfile.ItemsSource = ConnectionProfileManager.Profiles;
+                var active = ConnectionProfileManager.ActiveProfile;
+                CmbConnectionProfile.SelectedItem = active;
+                TxtDomain.Text = active.Host;
+                TxtPort.Text = active.MavlinkPort.ToString(CultureInfo.InvariantCulture);
+            }
+            finally
+            {
+                _suppressProfileEvent = false;
+            }
+        }
+
+        private void OnActiveProfileChanged(ConnectionProfile profile)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _suppressProfileEvent = true;
+                try
+                {
+                    CmbConnectionProfile.SelectedItem = profile;
+                    if (!_isConnectedDirect)
+                    {
+                        TxtDomain.Text = profile.Host;
+                        TxtPort.Text = profile.MavlinkPort.ToString(CultureInfo.InvariantCulture);
+                    }
+                }
+                finally
+                {
+                    _suppressProfileEvent = false;
+                }
+            });
+        }
+
+        private void CmbConnectionProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressProfileEvent) return;
+            if (CmbConnectionProfile.SelectedItem is ConnectionProfile selected)
+            {
+                ConnectionProfileManager.SelectProfile(selected.Kind);
+            }
+        }
+
         private async void OnWindowLoaded(object sender, RoutedEventArgs e)
         {
+            MigrateLegacyMapsConfigIfFound();
             await InitializeWebViewAsync();
             _updateTimer.Start();
             UpdateConfigUi();
@@ -79,6 +144,7 @@ namespace sayfalar
         {
             _updateTimer.Stop();
             DroneTelemetryBroker.TelemetryUpdated -= OnExternalTelemetryUpdated;
+            ConnectionProfileManager.ActiveProfileChanged -= OnActiveProfileChanged;
             DisconnectDirectUdp();
         }
 
@@ -90,7 +156,7 @@ namespace sayfalar
             {
                 await MapWebView.EnsureCoreWebView2Async();
 
-                string htmlPath = motorlar.PlakaTespitMotoru.ResolvePath(
+                string htmlPath = PlakaTespitMotoru.ResolvePath(
                     AppDomain.CurrentDomain.BaseDirectory,
                     "drone-map.html");
                 if (File.Exists(htmlPath))
@@ -125,13 +191,7 @@ namespace sayfalar
             if (!_isNavigated) return;
 
             string apiKey = GetApiKey();
-            if (string.IsNullOrWhiteSpace(apiKey))
-            {
-                SetStatusBadge("APİ ANAHTARI GEREKLİ", "#F59E0B");
-                PanelSettings.Visibility = Visibility.Visible;
-                UpdateConfigUi();
-                return;
-            }
+            bool preferOffline = _manualOfflinePreferred ?? string.IsNullOrWhiteSpace(apiKey);
 
             try
             {
@@ -141,7 +201,9 @@ namespace sayfalar
                     key = apiKey,
                     mapId = string.IsNullOrWhiteSpace(mapId) ? "DEMO_MAP_ID" : mapId,
                     language = "tr",
-                    region = "TR"
+                    region = "TR",
+                    geofenceRadiusM = 120.0,
+                    preferOffline = preferOffline
                 });
 
                 string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(jsonConfig));
@@ -150,7 +212,10 @@ namespace sayfalar
                 await MapWebView.ExecuteScriptAsync(script);
                 _isMapInitialized = true;
                 _forceFullTrack = true;
-                SetStatusBadge("GPS BEKLENİYOR", "#F59E0B");
+                _isOfflineMapActive = preferOffline;
+                UpdateOfflineToggleButtonUi();
+
+                SetStatusBadge(preferOffline ? "ÇEVRİMDIŞI TAKTİK (GPS BEKLENİYOR)" : "GPS BEKLENİYOR", "#F59E0B");
             }
             catch (Exception ex)
             {
@@ -168,18 +233,24 @@ namespace sayfalar
 
             try
             {
-                // 1. JS Tarafındaki Durum Bayraklarını Kontrol Et (bitmask: 1=Ready, 2=Follow, 4=AuthError, 8=LoadError)
+                // 1. JS Tarafındaki Durum Bayraklarını Kontrol Et (bitmask: 1=Ready, 2=Follow, 4=AuthError, 8=LoadError, 32=OfflineActive)
                 string? rawState = await MapWebView.ExecuteScriptAsync("window.gokayMap ? window.gokayMap.state() : -1");
                 if (int.TryParse(rawState?.Trim('"', '\''), out int state) && state >= 0)
                 {
-                    if ((state & 4) != 0)
+                    bool jsOffline = (state & 32) != 0;
+                    if (jsOffline != _isOfflineMapActive)
+                    {
+                        _isOfflineMapActive = jsOffline;
+                        UpdateOfflineToggleButtonUi();
+                    }
+
+                    if (!jsOffline && (state & 4) != 0)
                     {
                         SetStatusBadge("API YETKİ HATASI", "#EF4444");
                         return;
                     }
-                    if ((state & 8) != 0 && !_isMapInitialized)
+                    if (!jsOffline && (state & 8) != 0 && !_isMapInitialized)
                     {
-                        string? lastErr = await MapWebView.ExecuteScriptAsync("window.gokayMap ? window.gokayMap.lastError() : ''");
                         SetStatusBadge("YÜKLEME HATASI", "#EF4444");
                         return;
                     }
@@ -194,28 +265,31 @@ namespace sayfalar
                     }
                 }
 
-                // 2. GPS ve Telemetri Tazelik Kontrolü
-                bool isFresh = (DateTime.UtcNow - _lastTelemetryUtc) <= TimeSpan.FromSeconds(5);
+                // 2. GPS ve Telemetri Tazelik Kontrolü (<= 3.0 sn)
+                bool isFresh = (DateTime.UtcNow - _lastTelemetryUtc) <= TimeSpan.FromSeconds(3.0);
                 bool hasGps = IsValidCoordinate(_lat, _lon);
 
+                string modeSuffix = _isOfflineMapActive ? " (ÇEVRİMDIŞI)" : string.Empty;
                 if (!isFresh)
                 {
-                    SetStatusBadge(_isConnectedDirect ? "VERİ BEKLENİYOR" : "BAĞLANTI BEKLENİYOR", _isConnectedDirect ? "#F59E0B" : "#94A3B8");
+                    SetStatusBadge(
+                        (_isConnectedDirect ? "VERİ BEKLENİYOR" : "BAĞLANTI BEKLENİYOR") + modeSuffix,
+                        _isConnectedDirect ? "#F59E0B" : "#94A3B8");
                 }
                 else if (!hasGps)
                 {
-                    SetStatusBadge("GPS KİLİDİ BEKLENİYOR", "#F59E0B");
+                    SetStatusBadge("GPS KİLİDİ BEKLENİYOR" + modeSuffix, "#F59E0B");
                 }
                 else
                 {
-                    SetStatusBadge("CANLI TAKİP", "#10B981");
+                    SetStatusBadge(_isOfflineMapActive ? "ÇEVRİMDIŞI TAKTİK TAKİP" : "CANLI TAKİP", "#10B981");
                 }
 
                 // 3. UI Alt Şeridini Güncelle
                 LblAlt.Text = $"{_altM:F1} m";
                 LblSpeed.Text = $"{_speedMps:F1} m/s";
                 LblHeading.Text = $"{_headingDeg:F0}°";
-                LblBattery.Text = _batteryPercent >= 0 ? $"%{_batteryPercent}" : "-- %";
+                LblBattery.Text = _batteryPercent >= 0 ? $"%{_batteryPercent}" : "%0";
                 LblCoords.Text = hasGps ? $"{_lat:F5}°, {_lon:F5}°" : "-- , --";
 
                 // 4. Uçuş İzi Noktaları
@@ -269,6 +343,7 @@ namespace sayfalar
                     var payload = new
                     {
                         pos = posObj,
+                        home = _hasHome ? new { lat = Math.Round(_homeLat, 7), lon = Math.Round(_homeLon, 7) } : null,
                         full = sendFull,
                         track = trackList
                     };
@@ -336,9 +411,16 @@ namespace sayfalar
             if (!string.IsNullOrEmpty(mode)) _flightMode = mode;
             _lastTelemetryUtc = DateTime.UtcNow;
 
-            // Uçuş izine ekle
+            // Uçuş izine ve Home noktasına ekle
             if (IsValidCoordinate(lat, lon))
             {
+                if (!_hasHome)
+                {
+                    _homeLat = lat;
+                    _homeLon = lon;
+                    _hasHome = true;
+                }
+
                 lock (_trackLock)
                 {
                     if (_trackPoints.Count == 0 || DistanceM(_trackPoints[^1].Lat, _trackPoints[^1].Lon, lat, lon) >= MinSpacingM)
@@ -514,7 +596,7 @@ namespace sayfalar
 
                     case MAVLINK_MSG_ID.GLOBAL_POSITION_INT:
                         var pos = (mavlink_global_position_int_t)msg.data;
-                        double hdg = (pos.hdg == ushort.MaxValue) ? _headingDeg : pos.hdg / 100.0;
+                        double hdg = DroneTelemetryBroker.GuardHeading(pos.hdg, _headingDeg);
                         ApplyTelemetry(
                             pos.lat / 1e7,
                             pos.lon / 1e7,
@@ -569,6 +651,38 @@ namespace sayfalar
             if (_isMapInitialized)
             {
                 try { await MapWebView.ExecuteScriptAsync("window.gokayMap ? window.gokayMap.setFollow(true) : -1"); } catch { }
+            }
+        }
+
+        private async void BtnToggleOfflineMap_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_isMapInitialized) return;
+            try
+            {
+                string? res = await MapWebView.ExecuteScriptAsync("window.gokayMap ? window.gokayMap.toggleOfflineMode() : -1");
+                if (int.TryParse(res?.Trim('"', '\''), out int offlineFlag) && offlineFlag >= 0)
+                {
+                    _isOfflineMapActive = offlineFlag == 1;
+                    _manualOfflinePreferred = _isOfflineMapActive;
+                    UpdateOfflineToggleButtonUi();
+                    _forceFullTrack = true;
+                }
+            }
+            catch { }
+        }
+
+        private void UpdateOfflineToggleButtonUi()
+        {
+            if (BtnToggleOfflineMap == null) return;
+            if (_isOfflineMapActive)
+            {
+                BtnToggleOfflineMap.Content = "🗺️ Google Harita";
+                BtnToggleOfflineMap.Background = new SolidColorBrush(Color.FromRgb(14, 116, 144));
+            }
+            else
+            {
+                BtnToggleOfflineMap.Content = "📡 Taktik Harita";
+                BtnToggleOfflineMap.Background = new SolidColorBrush(Color.FromRgb(30, 41, 59));
             }
         }
 
@@ -662,28 +776,55 @@ namespace sayfalar
             return $"{key[..6]}...{key[^4..]}";
         }
 
-        // ================= AYAR DEPOLAMA (%APPDATA%/aikamera/maps_config.json) =================
+        // ================= DPAPI AYAR DEPOLAMA (%LocalAppData%/GOKAY/aikamera/maps_api.dpapi) =================
 
-        private static string GetConfigFilePath()
+        private static IEnumerable<string> GetLegacyConfigPaths()
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "aikamera");
-            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            return Path.Combine(dir, "maps_config.json");
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "aikamera", "maps_config.json");
+            yield return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "maps_config.json");
+        }
+
+        private static void MigrateLegacyMapsConfigIfFound()
+        {
+            foreach (string legacyPath in GetLegacyConfigPaths())
+            {
+                if (!File.Exists(legacyPath)) continue;
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(legacyPath, Encoding.UTF8));
+                    string apiKey = doc.RootElement.TryGetProperty("ApiKey", out var k) ? (k.GetString()?.Trim() ?? string.Empty) : string.Empty;
+                    string mapId = doc.RootElement.TryGetProperty("MapId", out var m) ? (m.GetString()?.Trim() ?? "DEMO_MAP_ID") : "DEMO_MAP_ID";
+
+                    if (!string.IsNullOrWhiteSpace(apiKey) || !string.IsNullOrWhiteSpace(mapId))
+                    {
+                        SecureStorageHelper.SaveJson(MapsApiDpapiFile, new MapsConfigModel
+                        {
+                            ApiKey = apiKey,
+                            MapId = string.IsNullOrWhiteSpace(mapId) ? "DEMO_MAP_ID" : mapId
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[DroneMap] Legacy config migration error: {ex.Message}");
+                }
+                finally
+                {
+                    try { File.Delete(legacyPath); } catch { }
+                }
+            }
         }
 
         private static string GetApiKey()
         {
             try
             {
-                string path = GetConfigFilePath();
-                if (File.Exists(path))
+                MigrateLegacyMapsConfigIfFound();
+                var cfg = SecureStorageHelper.LoadJson<MapsConfigModel>(MapsApiDpapiFile);
+                if (!string.IsNullOrWhiteSpace(cfg?.ApiKey))
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(path));
-                    if (doc.RootElement.TryGetProperty("ApiKey", out var k))
-                    {
-                        string? val = k.GetString();
-                        if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
-                    }
+                    return cfg.ApiKey.Trim();
                 }
             }
             catch { }
@@ -695,15 +836,11 @@ namespace sayfalar
         {
             try
             {
-                string path = GetConfigFilePath();
-                if (File.Exists(path))
+                MigrateLegacyMapsConfigIfFound();
+                var cfg = SecureStorageHelper.LoadJson<MapsConfigModel>(MapsApiDpapiFile);
+                if (!string.IsNullOrWhiteSpace(cfg?.MapId))
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(path));
-                    if (doc.RootElement.TryGetProperty("MapId", out var m))
-                    {
-                        string? val = m.GetString();
-                        if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
-                    }
+                    return cfg.MapId.Trim();
                 }
             }
             catch { }
@@ -715,13 +852,21 @@ namespace sayfalar
         {
             try
             {
-                string path = GetConfigFilePath();
-                var data = new { ApiKey = apiKey, MapId = mapId };
-                File.WriteAllText(path, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
+                var data = new MapsConfigModel
+                {
+                    ApiKey = apiKey,
+                    MapId = string.IsNullOrWhiteSpace(mapId) ? "DEMO_MAP_ID" : mapId
+                };
+                SecureStorageHelper.SaveJson(MapsApiDpapiFile, data);
+
+                foreach (string legacyPath in GetLegacyConfigPaths())
+                {
+                    try { if (File.Exists(legacyPath)) File.Delete(legacyPath); } catch { }
+                }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[DroneMap] Config save error: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"[DroneMap] DPAPI config save error: {ex.Message}");
             }
         }
     }

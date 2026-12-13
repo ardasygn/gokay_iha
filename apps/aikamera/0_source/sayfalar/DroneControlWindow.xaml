@@ -227,30 +227,51 @@
                             Text="Drone Bulut Kontrol &amp; Uçuş İstasyonu" />
                     </StackPanel>
 
-                    <Border
-                        x:Name="PillDurum"
+                    <StackPanel
                         Grid.Column="2"
-                        Padding="12,6"
                         VerticalAlignment="Center"
-                        Background="#FEF2F2"
-                        BorderBrush="#FEE2E2"
-                        BorderThickness="1"
-                        CornerRadius="20">
-                        <StackPanel Orientation="Horizontal">
-                            <Ellipse
-                                x:Name="LedStatus"
-                                Width="8"
-                                Height="8"
-                                Margin="0,0,6,0"
-                                Fill="#EF4444" />
+                        Orientation="Horizontal">
+                        <Border
+                            x:Name="BadgeActiveModule"
+                            Margin="0,0,10,0"
+                            Padding="12,6"
+                            VerticalAlignment="Center"
+                            Background="#F1F5F9"
+                            BorderBrush="#CBD5E1"
+                            BorderThickness="1"
+                            CornerRadius="20">
                             <TextBlock
-                                x:Name="TxtStatus"
+                                x:Name="TxtActiveModule"
                                 FontSize="12"
-                                FontWeight="SemiBold"
-                                Foreground="#991B1B"
-                                Text="Bağlantı Yok" />
-                        </StackPanel>
-                    </Border>
+                                FontWeight="Bold"
+                                Foreground="#475569"
+                                Text="MODÜL: NONE" />
+                        </Border>
+
+                        <Border
+                            x:Name="PillDurum"
+                            Padding="12,6"
+                            VerticalAlignment="Center"
+                            Background="#FEF2F2"
+                            BorderBrush="#FEE2E2"
+                            BorderThickness="1"
+                            CornerRadius="20">
+                            <StackPanel Orientation="Horizontal">
+                                <Ellipse
+                                    x:Name="LedStatus"
+                                    Width="8"
+                                    Height="8"
+                                    Margin="0,0,6,0"
+                                    Fill="#EF4444" />
+                                <TextBlock
+                                    x:Name="TxtStatus"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="#991B1B"
+                                    Text="Bağlantı Yok" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </Grid>
             </Border>
 
@@ -265,6 +286,8 @@
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="130" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="90" />
@@ -274,6 +297,24 @@
 
                     <TextBlock
                         Grid.Column="0"
+                        Margin="0,0,8,0"
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Foreground="#475569"
+                        Text="Profil:" />
+                    <ComboBox
+                        x:Name="CmbConnectionProfile"
+                        Grid.Column="1"
+                        Height="36"
+                        Margin="0,0,14,0"
+                        VerticalContentAlignment="Center"
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        SelectionChanged="CmbConnectionProfile_SelectionChanged" />
+
+                    <TextBlock
+                        Grid.Column="2"
                         Margin="0,0,10,0"
                         VerticalAlignment="Center"
                         FontSize="13"
@@ -282,13 +323,13 @@
                         Text="🌐 Sunucu:" />
                     <TextBox
                         x:Name="TxtDomain"
-                        Grid.Column="1"
+                        Grid.Column="3"
                         Height="36"
                         Style="{StaticResource ModernTextBox}"
                         Text="dronekontrol.ardas.online" />
 
                     <TextBlock
-                        Grid.Column="2"
+                        Grid.Column="4"
                         Margin="15,0,10,0"
                         VerticalAlignment="Center"
                         FontSize="13"
@@ -297,14 +338,14 @@
                         Text="Port:" />
                     <TextBox
                         x:Name="TxtPort"
-                        Grid.Column="3"
+                        Grid.Column="5"
                         Height="36"
                         Style="{StaticResource ModernTextBox}"
                         Text="14550" />
 
                     <Button
                         x:Name="BtnConnect"
-                        Grid.Column="4"
+                        Grid.Column="6"
                         Width="120"
                         Height="36"
                         Margin="12,0,0,0"
@@ -315,7 +356,7 @@
 
                     <Button
                         x:Name="BtnToggleKeyboard"
-                        Grid.Column="5"
+                        Grid.Column="7"
                         Width="190"
                         Height="36"
                         Margin="12,0,0,0"
@@ -421,10 +462,10 @@
                                             <TextBlock
                                                 x:Name="LblBattery"
                                                 Margin="0,3,0,0"
-                                                FontSize="18"
+                                                FontSize="16"
                                                 FontWeight="Bold"
                                                 Foreground="#D97706"
-                                                Text="-- %" />
+                                                Text="%0 (0.0 V)" />
                                         </StackPanel>
                                     </Border>
                                     <Border
@@ -449,7 +490,69 @@
                                                 Text="BEKLENİYOR" />
                                         </StackPanel>
                                     </Border>
+                                    <Border
+                                        Margin="3"
+                                        Padding="10"
+                                        Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="10">
+                                        <StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="Bold"
+                                                Foreground="#64748B"
+                                                Text="UYDU (GPS)" />
+                                            <TextBlock
+                                                x:Name="LblSatellites"
+                                                Margin="0,3,0,0"
+                                                FontSize="18"
+                                                FontWeight="Bold"
+                                                Foreground="#0F172A"
+                                                Text="0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Border
+                                        Margin="3"
+                                        Padding="10"
+                                        Background="#F8FAFC"
+                                        BorderBrush="#E2E8F0"
+                                        BorderThickness="1"
+                                        CornerRadius="10">
+                                        <StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="Bold"
+                                                Foreground="#64748B"
+                                                Text="LIDAR MESAFE" />
+                                            <TextBlock
+                                                x:Name="LblLidar"
+                                                Margin="0,4,0,0"
+                                                FontSize="15"
+                                                FontWeight="Bold"
+                                                Foreground="#475569"
+                                                Text="VERİ YOK" />
+                                        </StackPanel>
+                                    </Border>
                                 </UniformGrid>
+
+                                <Border
+                                    x:Name="BannerWatchdogAlert"
+                                    Margin="3,8,3,0"
+                                    Padding="10,6"
+                                    Background="#FEF2F2"
+                                    BorderBrush="#FCA5A5"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Visibility="Collapsed">
+                                    <TextBlock
+                                        x:Name="TxtWatchdogAlert"
+                                        FontSize="11"
+                                        FontWeight="Bold"
+                                        Foreground="#B91C1C"
+                                        Text="⚠️ TELEMETRİ WATCHDOG (>3s): Manuel TX durduruldu!"
+                                        TextWrapping="Wrap" />
+                                </Border>
 
                                 <Border
                                     Margin="3,10,3,3"
@@ -466,11 +569,12 @@
                                                 Foreground="#4F46E5"
                                                 Text="📍 GOOGLE MAPS GPS" />
                                             <TextBlock
+                                                x:Name="LblGpsStatus"
                                                 HorizontalAlignment="Right"
                                                 FontSize="10"
                                                 FontWeight="Bold"
-                                                Foreground="#10B981"
-                                                Text="Canlı Konum" />
+                                                Foreground="#D97706"
+                                                Text="GPS BEKLENİYOR" />
                                         </Grid>
 
                                         <UniformGrid Margin="0,2,0,8" Columns="2">

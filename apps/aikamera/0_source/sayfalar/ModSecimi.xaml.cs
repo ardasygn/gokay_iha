@@ -47,18 +47,19 @@ namespace aikamera
             kullanici.mail = null;
             kullanici.yetki = null;
 
-            // 2. EXE'nin yanındaki ayarlar.json dosyasını sil
+            // 2. DPAPI şifreli kimlik bilgilerini ve varsa eski düz metin dosyayı sil
             try
             {
-                string dosyaYolu = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ayarlar.json");
-                if (System.IO.File.Exists(dosyaYolu))
+                SecureStorageHelper.Delete("credentials.dpapi");
+                string legacyPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ayarlar.json");
+                if (System.IO.File.Exists(legacyPath))
                 {
-                    System.IO.File.Delete(dosyaYolu); // Dosyayı tamamen siler
+                    System.IO.File.Delete(legacyPath);
                 }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("Ayar dosyası silinemedi: " + ex.Message);
+                System.Diagnostics.Debug.WriteLine("Kimlik dosyası silinemedi: " + ex.Message);
             }
 
             // 3. Giriş ekranına geri dön

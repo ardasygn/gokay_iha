@@ -1,14 +1,18 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using aikamera.motorlar;
 using static MAVLink;
 using sayfalar;
 
@@ -37,9 +41,17 @@ namespace aikamera
         private volatile bool _updatingSliderProgrammatically = false;
         private DateTime _lastSliderManualInputUtc = DateTime.MinValue;
 
-        //  CANLI GOOGLE MAPS KOORDİNATLARI (X & Y)
+        //  CANLI GOOGLE MAPS KOORDİNATLARI VE TELEMETRİ DURUMU
         private double _lastLat = 0; // Y Ekseni (Enlem)
         private double _lastLon = 0; // X Ekseni (Boylam)
+        private double _lastHeadingDeg = 0;
+        private double _lastSpeedMps = 0;
+        private int _lastBatteryPercent = -1;
+        private int _satellitesVisible = 0;
+        private byte _gpsFixType = 0;
+        private double? _lidarDistanceM = null;
+        private string _activeModule = "NONE";
+        private volatile bool _suppressProfileEvent = false;
 
         // =================  DİNAMİK HAVA AKIŞI & SABİT KALMA MOTORU =================
         private volatile bool _isAutoHoverActive = false; // Akıllı Sabit Kalma Modu Açık mı?
@@ -50,11 +62,12 @@ namespace aikamera
 
         // ================= BAĞLANTI SAĞLIĞI / GÜVENLİK AYARLARI =================
         private const int DNS_TIMEOUT_MS = 5000;
-        private const int HEARTBEAT_WARNING_SECONDS = 3;
-        private const int CONNECTION_LOST_TIMEOUT_SECONDS = 12;
+        private const double TELEMETRY_WATCHDOG_TIMEOUT_SECONDS = 3.0;
         private const int MAX_CONSECUTIVE_SEND_ERRORS = 15;
 
-        private DateTime _lastHeartbeatUtc = DateTime.MinValue;
+        private DateTime _lastTelemetryUtc = DateTime.MinValue;
+        private volatile bool _isTelemetryTimedOut = false;
+        private volatile bool _watchdogAlertShown = false;
         private int _consecutiveManualSendErrors = 0;
         private int _consecutiveHeartbeatSendErrors = 0;
         private volatile bool _connectionLossHandled = false;
@@ -76,6 +89,63 @@ namespace aikamera
             this.Deactivated += Window_Deactivated;
             this.PreviewMouseUp += (s, e) => ResetMouseInputs();
             this.MouseLeave += (s, e) => ResetMouseInputs();
+
+            InitializeConnectionProfileSelector();
+            ConnectionProfileManager.ActiveProfileChanged += OnActiveProfileChanged;
+            ResetTelemetryUiToDefault();
+        }
+
+        private void InitializeConnectionProfileSelector()
+        {
+            _suppressProfileEvent = true;
+            try
+            {
+                if (CmbConnectionProfile != null)
+                {
+                    CmbConnectionProfile.ItemsSource = ConnectionProfileManager.Profiles;
+                    var active = ConnectionProfileManager.ActiveProfile;
+                    CmbConnectionProfile.SelectedItem = active;
+                    TxtDomain.Text = active.Host;
+                    TxtPort.Text = active.MavlinkPort.ToString(CultureInfo.InvariantCulture);
+                }
+            }
+            finally
+            {
+                _suppressProfileEvent = false;
+            }
+        }
+
+        private void OnActiveProfileChanged(ConnectionProfile profile)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _suppressProfileEvent = true;
+                try
+                {
+                    if (CmbConnectionProfile != null)
+                    {
+                        CmbConnectionProfile.SelectedItem = profile;
+                    }
+                    if (!_isConnected)
+                    {
+                        TxtDomain.Text = profile.Host;
+                        TxtPort.Text = profile.MavlinkPort.ToString(CultureInfo.InvariantCulture);
+                    }
+                }
+                finally
+                {
+                    _suppressProfileEvent = false;
+                }
+            });
+        }
+
+        private void CmbConnectionProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressProfileEvent) return;
+            if (CmbConnectionProfile?.SelectedItem is ConnectionProfile selected)
+            {
+                ConnectionProfileManager.SelectProfile(selected.Kind);
+            }
         }
 
         // ================= 1. BAĞLANTI YÖNETİMİ =================
@@ -127,10 +197,13 @@ namespace aikamera
                 _isConnected = true;
                 _isAutoHoverActive = false;
                 _connectionLossHandled = false;
+                _isTelemetryTimedOut = false;
+                _watchdogAlertShown = false;
                 _consecutiveManualSendErrors = 0;
                 _consecutiveHeartbeatSendErrors = 0;
-                _lastHeartbeatUtc = DateTime.UtcNow;
+                _lastTelemetryUtc = DateTime.UtcNow;
                 _lastSliderManualInputUtc = DateTime.MinValue;
+                if (BannerWatchdogAlert != null) BannerWatchdogAlert.Visibility = Visibility.Collapsed;
                 _throttle = 500;
                 if (SliderThrottle != null)
                 {
@@ -173,7 +246,7 @@ namespace aikamera
 
         private void Disconnect()
         {
-            try { _isConnected = false; _isAutoHoverActive = false; _cts?.Cancel(); _gcsClient?.Close(); }
+            try { _isConnected = false; _isAutoHoverActive = false; _isTelemetryTimedOut = false; _watchdogAlertShown = false; _cts?.Cancel(); _gcsClient?.Close(); }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Disconnect Hatası] {ex.Message}"); }
             finally
             {
@@ -186,12 +259,77 @@ namespace aikamera
                     PillDurum.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
                     PillDurum.BorderBrush = new SolidColorBrush(Color.FromRgb(254, 226, 226));
                     TxtStatus.Foreground = new SolidColorBrush(Color.FromRgb(153, 27, 27));
-                    LblMode.Text = "BEKLENİYOR";
+                    ResetTelemetryUiToDefault();
                 }
                 catch { }
 
                 SetKeyboardMode(false);
                 ResetMouseInputs();
+            }
+        }
+
+        private void ResetTelemetryUiToDefault()
+        {
+            _lastLat = 0;
+            _lastLon = 0;
+            _lastHeadingDeg = 0;
+            _lastSpeedMps = 0;
+            _lastBatteryPercent = -1;
+            _satellitesVisible = 0;
+            _gpsFixType = 0;
+            _lidarDistanceM = null;
+            _currentAltitude = 0;
+            _currentClimbRate = 0;
+
+            if (LblAlt != null) LblAlt.Text = "0.0 m";
+            if (LblSpeed != null) LblSpeed.Text = "0.0 m/s";
+            if (LblBattery != null) LblBattery.Text = "%0 (0.0 V)";
+            if (LblMode != null)
+            {
+                LblMode.Text = "BEKLENİYOR";
+                LblMode.Foreground = new SolidColorBrush(Color.FromRgb(239, 68, 68));
+            }
+            if (LblSatellites != null) LblSatellites.Text = "0";
+            if (LblLidar != null) LblLidar.Text = "VERİ YOK";
+            if (LblGpsLat != null) LblGpsLat.Text = "0.000000°";
+            if (LblGpsLon != null) LblGpsLon.Text = "0.000000°";
+            if (LblGpsStatus != null)
+            {
+                LblGpsStatus.Text = "GPS BEKLENİYOR";
+                LblGpsStatus.Foreground = new SolidColorBrush(Color.FromRgb(217, 119, 6));
+            }
+            if (BannerWatchdogAlert != null) BannerWatchdogAlert.Visibility = Visibility.Collapsed;
+            UpdateActiveModuleBadge("NONE");
+        }
+
+        private void UpdateActiveModuleBadge(string module)
+        {
+            _activeModule = string.IsNullOrWhiteSpace(module) ? "NONE" : module.ToUpperInvariant();
+            if (TxtActiveModule == null || BadgeActiveModule == null) return;
+
+            TxtActiveModule.Text = $"MODÜL: {_activeModule}";
+            switch (_activeModule)
+            {
+                case "MODE1":
+                    BadgeActiveModule.Background = new SolidColorBrush(Color.FromRgb(219, 234, 254));
+                    BadgeActiveModule.BorderBrush = new SolidColorBrush(Color.FromRgb(147, 197, 253));
+                    TxtActiveModule.Foreground = new SolidColorBrush(Color.FromRgb(29, 78, 216));
+                    break;
+                case "MODE2":
+                    BadgeActiveModule.Background = new SolidColorBrush(Color.FromRgb(254, 243, 199));
+                    BadgeActiveModule.BorderBrush = new SolidColorBrush(Color.FromRgb(252, 211, 77));
+                    TxtActiveModule.Foreground = new SolidColorBrush(Color.FromRgb(180, 83, 9));
+                    break;
+                case "MODE3":
+                    BadgeActiveModule.Background = new SolidColorBrush(Color.FromRgb(209, 250, 229));
+                    BadgeActiveModule.BorderBrush = new SolidColorBrush(Color.FromRgb(110, 231, 183));
+                    TxtActiveModule.Foreground = new SolidColorBrush(Color.FromRgb(4, 120, 87));
+                    break;
+                default:
+                    BadgeActiveModule.Background = new SolidColorBrush(Color.FromRgb(241, 245, 249));
+                    BadgeActiveModule.BorderBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225));
+                    TxtActiveModule.Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105));
+                    break;
             }
         }
 
@@ -420,6 +558,16 @@ namespace aikamera
                     if (_isAutoHoverActive) buttonsMask |= 8;
                     if (sliderActive) buttonsMask |= 16;
 
+                    // Watchdog zaman aşımında manuel TX kesinlikle durdurulur (<= 3.0s)
+                    if (_isTelemetryTimedOut || (DateTime.UtcNow - _lastTelemetryUtc).TotalSeconds >= TELEMETRY_WATCHDOG_TIMEOUT_SECONDS)
+                    {
+                        _isTelemetryTimedOut = true;
+                        _isAutoHoverActive = false;
+                        ResetMouseInputs();
+                        try { await Task.Delay(100, token); } catch (OperationCanceledException) { break; }
+                        continue;
+                    }
+
                     // MAVLink MANUAL_CONTROL Paketini Gönder
                     if (_gcsClient != null)
                     {
@@ -530,6 +678,19 @@ namespace aikamera
         {
             try
             {
+                _lastTelemetryUtc = DateTime.UtcNow;
+                if (_isTelemetryTimedOut)
+                {
+                    _isTelemetryTimedOut = false;
+                    _watchdogAlertShown = false;
+                    if (BannerWatchdogAlert != null) BannerWatchdogAlert.Visibility = Visibility.Collapsed;
+                    PillDurum.Background = new SolidColorBrush(Color.FromRgb(240, 253, 244));
+                    PillDurum.BorderBrush = new SolidColorBrush(Color.FromRgb(220, 252, 231));
+                    TxtStatus.Foreground = new SolidColorBrush(Color.FromRgb(21, 128, 61));
+                    TxtStatus.Text = "Drone Çevrimiçi";
+                    LedStatus.Fill = new SolidColorBrush(Color.FromRgb(34, 197, 94));
+                }
+
                 switch ((MAVLINK_MSG_ID)msg.msgid)
                 {
                     case MAVLINK_MSG_ID.HEARTBEAT:
@@ -539,7 +700,6 @@ namespace aikamera
                         LblMode.Foreground = isArmed ? new SolidColorBrush(Color.FromRgb(2, 132, 199)) : new SolidColorBrush(Color.FromRgb(217, 119, 6));
                         TxtStatus.Text = "Drone Çevrimiçi";
                         LedStatus.Fill = new SolidColorBrush(Color.FromRgb(34, 197, 94));
-                        _lastHeartbeatUtc = DateTime.UtcNow;
                         break;
 
                     case MAVLINK_MSG_ID.GLOBAL_POSITION_INT:
@@ -551,22 +711,89 @@ namespace aikamera
                         if (LblAlt != null) LblAlt.Text = $"{_currentAltitude:F1} m";
                         if (LblGpsLat != null) LblGpsLat.Text = $"{_lastLat:F6}°";
                         if (LblGpsLon != null) LblGpsLon.Text = $"{_lastLon:F6}°";
+                        if (LblGpsStatus != null && (Math.Abs(_lastLat) > 1e-7 || Math.Abs(_lastLon) > 1e-7) && _gpsFixType < 2)
+                        {
+                            LblGpsStatus.Text = "Canlı Konum";
+                            LblGpsStatus.Foreground = new SolidColorBrush(Color.FromRgb(16, 185, 129));
+                        }
 
-                        double hdg = (pos.hdg == ushort.MaxValue) ? 0.0 : pos.hdg / 100.0;
-                        DroneTelemetryBroker.Publish(new DroneGpsTelemetry(
-                            _lastLat,
-                            _lastLon,
-                            _currentAltitude,
-                            hdg,
-                            0.0,
-                            -1,
-                            LblMode?.Text ?? "STANDBY",
-                            DateTime.UtcNow
-                        ));
+                        _lastHeadingDeg = DroneTelemetryBroker.GuardHeading(pos.hdg, _lastHeadingDeg);
+                        PublishBrokerSnapshot();
+                        break;
+
+                    case MAVLINK_MSG_ID.GPS_RAW_INT:
+                        var gps = (mavlink_gps_raw_int_t)msg.data;
+                        _satellitesVisible = gps.satellites_visible;
+                        _gpsFixType = gps.fix_type;
+                        if (LblSatellites != null) LblSatellites.Text = _satellitesVisible.ToString(CultureInfo.InvariantCulture);
+                        if (LblGpsStatus != null)
+                        {
+                            if (gps.fix_type >= 4)
+                            {
+                                LblGpsStatus.Text = "RTK FIX";
+                                LblGpsStatus.Foreground = new SolidColorBrush(Color.FromRgb(16, 185, 129));
+                            }
+                            else if (gps.fix_type == 3)
+                            {
+                                LblGpsStatus.Text = "3D FIX";
+                                LblGpsStatus.Foreground = new SolidColorBrush(Color.FromRgb(16, 185, 129));
+                            }
+                            else if (gps.fix_type == 2)
+                            {
+                                LblGpsStatus.Text = "2D FIX";
+                                LblGpsStatus.Foreground = new SolidColorBrush(Color.FromRgb(2, 132, 199));
+                            }
+                            else
+                            {
+                                LblGpsStatus.Text = "GPS BEKLENİYOR";
+                                LblGpsStatus.Foreground = new SolidColorBrush(Color.FromRgb(217, 119, 6));
+                            }
+                        }
+                        if (gps.yaw != 0 && gps.yaw != ushort.MaxValue && gps.yaw <= 36000)
+                        {
+                            _lastHeadingDeg = gps.yaw / 100.0;
+                        }
+                        break;
+
+                    case MAVLINK_MSG_ID.DISTANCE_SENSOR:
+                        var dist = (mavlink_distance_sensor_t)msg.data;
+                        if (dist.current_distance > 0 && dist.current_distance < ushort.MaxValue &&
+                            (dist.max_distance == 0 || dist.current_distance <= dist.max_distance))
+                        {
+                            _lidarDistanceM = dist.current_distance / 100.0;
+                            if (LblLidar != null) LblLidar.Text = $"{_lidarDistanceM.Value:F2} m";
+                        }
+                        else
+                        {
+                            _lidarDistanceM = null;
+                            if (LblLidar != null) LblLidar.Text = "VERİ YOK";
+                        }
+                        break;
+
+                    case MAVLINK_MSG_ID.NAMED_VALUE_INT:
+                        var nvi = (mavlink_named_value_int_t)msg.data;
+                        string nviName = Encoding.ASCII.GetString(nvi.name ?? Array.Empty<byte>());
+                        if (DroneTelemetryBroker.TryParseActiveModuleFromNamedValue(nviName, nvi.value, out string namedModule))
+                        {
+                            UpdateActiveModuleBadge(namedModule);
+                            PublishBrokerSnapshot();
+                        }
+                        break;
+
+                    case MAVLINK_MSG_ID.STATUSTEXT:
+                        var st = (mavlink_statustext_t)msg.data;
+                        string statusText = Encoding.ASCII.GetString(st.text ?? Array.Empty<byte>());
+                        if (DroneTelemetryBroker.TryParseActiveModuleFromStatusText(statusText, out string statusModule))
+                        {
+                            UpdateActiveModuleBadge(statusModule);
+                            PublishBrokerSnapshot();
+                        }
                         break;
 
                     case MAVLINK_MSG_ID.VFR_HUD:
                         var hud = (mavlink_vfr_hud_t)msg.data;
+                        _lastSpeedMps = hud.groundspeed;
+                        _lastHeadingDeg = hud.heading;
                         LblSpeed.Text = $"{hud.groundspeed:F1} m/s";
                         _currentClimbRate = hud.climb; // Anlık Tırmanma/Düşme Hızı (m/s)
 
@@ -579,7 +806,9 @@ namespace aikamera
 
                     case MAVLINK_MSG_ID.SYS_STATUS:
                         var sys = (mavlink_sys_status_t)msg.data;
-                        LblBattery.Text = $"%{sys.battery_remaining} ({sys.voltage_battery / 1000.0:F1} V)";
+                        int pct = Math.Max(0, (int)sys.battery_remaining);
+                        _lastBatteryPercent = pct;
+                        LblBattery.Text = $"%{pct} ({sys.voltage_battery / 1000.0:F1} V)";
                         break;
                 }
             }
@@ -587,6 +816,24 @@ namespace aikamera
             {
                 System.Diagnostics.Debug.WriteLine($"[Mesaj Hatası] {ex.Message}");
             }
+        }
+
+        private void PublishBrokerSnapshot()
+        {
+            DroneTelemetryBroker.Publish(new DroneGpsTelemetry(
+                _lastLat,
+                _lastLon,
+                _currentAltitude,
+                _lastHeadingDeg,
+                _lastSpeedMps,
+                _lastBatteryPercent,
+                LblMode?.Text ?? "STANDBY",
+                DateTime.UtcNow,
+                _satellitesVisible,
+                _gpsFixType,
+                _lidarDistanceM,
+                _activeModule
+            ));
         }
 
         private async Task SendHeartbeatLoop(CancellationToken token)
@@ -629,31 +876,55 @@ namespace aikamera
             }
         }
 
-        // ================= 7. İZLEME =================
+        // ================= 7. İZLEME (<= 3.0s TELEMETRİ WATCHDOG) =================
         private async Task MonitorConnectionLoop(CancellationToken token)
         {
             while (_isConnected && !token.IsCancellationRequested)
             {
                 try
                 {
-                    await Task.Delay(1000, token);
+                    await Task.Delay(250, token);
                     if (!_isConnected) break;
 
-                    double secondsSinceHeartbeat = (DateTime.UtcNow - _lastHeartbeatUtc).TotalSeconds;
+                    double secondsSinceTelemetry = (DateTime.UtcNow - _lastTelemetryUtc).TotalSeconds;
 
-                    if (secondsSinceHeartbeat > CONNECTION_LOST_TIMEOUT_SECONDS)
+                    if (secondsSinceTelemetry >= TELEMETRY_WATCHDOG_TIMEOUT_SECONDS)
                     {
-                        TriggerConnectionLost($"{CONNECTION_LOST_TIMEOUT_SECONDS}sn boyunca heartbeat alınamadı");
-                        break;
+                        _isTelemetryTimedOut = true;
+                        _isAutoHoverActive = false;
+                        ResetMouseInputs();
+                        lock (_pressedKeys) { _pressedKeys.Clear(); }
+
+                        if (!_watchdogAlertShown)
+                        {
+                            _watchdogAlertShown = true;
+                            Dispatcher.Invoke(() =>
+                            {
+                                try
+                                {
+                                    LedStatus.Fill = new SolidColorBrush(Color.FromRgb(239, 68, 68));
+                                    PillDurum.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
+                                    PillDurum.BorderBrush = new SolidColorBrush(Color.FromRgb(254, 202, 202));
+                                    TxtStatus.Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28));
+                                    TxtStatus.Text = "TELEMETRİ WATCHDOG (>3s) — TX DURDU";
+                                    if (BannerWatchdogAlert != null)
+                                    {
+                                        TxtWatchdogAlert.Text = $"⚠️ TELEMETRİ KESİLDİ ({secondsSinceTelemetry:F1}s >= 3.0s): Bağlantı koptu, manuel TX durduruldu!";
+                                        BannerWatchdogAlert.Visibility = Visibility.Visible;
+                                    }
+                                }
+                                catch { }
+                            });
+                        }
                     }
-                    else if (secondsSinceHeartbeat > HEARTBEAT_WARNING_SECONDS)
+                    else if (secondsSinceTelemetry >= 1.5 && !_isTelemetryTimedOut)
                     {
                         Dispatcher.Invoke(() =>
                         {
                             try
                             {
                                 LedStatus.Fill = new SolidColorBrush(Color.FromRgb(234, 179, 8));
-                                TxtStatus.Text = $"Sinyal Zayıf ({(int)secondsSinceHeartbeat}sn)";
+                                TxtStatus.Text = $"Sinyal Zayıf ({secondsSinceTelemetry:F1}sn)";
                             }
                             catch { }
                         });
@@ -813,7 +1084,11 @@ namespace aikamera
 
         protected override void OnClosed(EventArgs e)
         {
-            try { Disconnect(); }
+            try
+            {
+                ConnectionProfileManager.ActiveProfileChanged -= OnActiveProfileChanged;
+                Disconnect();
+            }
             catch { }
             finally { base.OnClosed(e); }
         }

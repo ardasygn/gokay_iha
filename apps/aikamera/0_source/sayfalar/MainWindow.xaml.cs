@@ -33,32 +33,51 @@ namespace aikamera.sayfalar
             
            
         }
+        private const string CredentialsDpapiFile = "credentials.dpapi";
+
+        private static void MigrateLegacyCredentialsIfFound()
+        {
+            string legacyPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ayarlar.json");
+            if (!File.Exists(legacyPath)) return;
+
+            try
+            {
+                string jsonIcerik = File.ReadAllText(legacyPath, Encoding.UTF8);
+                if (!string.IsNullOrWhiteSpace(jsonIcerik))
+                {
+                    var ayarlar = JsonSerializer.Deserialize<AyarModeli>(jsonIcerik);
+                    if (ayarlar != null && !string.IsNullOrEmpty(ayarlar.KullaniciAdi))
+                    {
+                        SecureStorageHelper.SaveJson(CredentialsDpapiFile, ayarlar);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("Eski kimlik bilgisi taşınamadı: " + ex.Message);
+            }
+            finally
+            {
+                try { File.Delete(legacyPath); } catch { }
+            }
+        }
+
         private async void OtomatikGirisKontrol()
         {
             try
             {
-                string dosyaYolu = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ayarlar.json");
-                if (File.Exists(dosyaYolu))
-                {
-                    string jsonIcerik = "";
-                    using (StreamReader reader = new StreamReader(dosyaYolu))
-                    {
-                        jsonIcerik = reader.ReadToEnd();
-                    }
-                    if (!string.IsNullOrWhiteSpace(jsonIcerik))
-                    {
-                        var ayarlar = JsonSerializer.Deserialize<AyarModeli>(jsonIcerik);
-                        if (ayarlar != null && !string.IsNullOrEmpty(ayarlar.KullaniciAdi))
-                        {
-                            kullanici.isim = ayarlar.KullaniciAdi;
-                            kullanici.sifre = ayarlar.Sifre;
-                            kullanici.yetki = await hesap.hesapveri(kullanici.isim, kullanici.sifre, "yetki");
+                MigrateLegacyCredentialsIfFound();
 
-                            ModSecimi modEkrani = new ModSecimi();
-                            modEkrani.Show();
-                            this.Close(); 
-                        }
-                    }
+                var ayarlar = SecureStorageHelper.LoadJson<AyarModeli>(CredentialsDpapiFile);
+                if (ayarlar != null && !string.IsNullOrEmpty(ayarlar.KullaniciAdi))
+                {
+                    kullanici.isim = ayarlar.KullaniciAdi;
+                    kullanici.sifre = ayarlar.Sifre ?? string.Empty;
+                    kullanici.yetki = await hesap.hesapveri(kullanici.isim, kullanici.sifre, "yetki");
+
+                    ModSecimi modEkrani = new ModSecimi();
+                    modEkrani.Show();
+                    this.Close();
                 }
             }
             catch (Exception ex)
@@ -147,23 +166,21 @@ namespace aikamera.sayfalar
 
         public void hatirla()
         {
-            
-            string dosyaYolu = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ayarlar.json");
-            
-            var veri = new
+            var veri = new AyarModeli
             {
                 KullaniciAdi = kullanici.isim,
                 Sifre = kullanici.sifre
             };
-           
-            var ayarlar = new JsonSerializerOptions
+
+            SecureStorageHelper.SaveJson(CredentialsDpapiFile, veri);
+
+            // Eski düz metin ayarlar dosyası kalmışsa temizle
+            string legacyPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ayarlar.json");
+            try
             {
-                WriteIndented = true,
-                Encoder = JavaScriptEncoder.Create(UnicodeRanges.All) 
-            };
-            string jsonMetni = JsonSerializer.Serialize(veri, ayarlar);
-            
-            File.WriteAllText(dosyaYolu, jsonMetni, Encoding.UTF8);
+                if (File.Exists(legacyPath)) File.Delete(legacyPath);
+            }
+            catch { }
         }
 
         private async void BtnRegister_Click(object sender, RoutedEventArgs e)
@@ -206,7 +223,7 @@ namespace aikamera.sayfalar
 
         private void ForgotPassword_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            MessageBox.Show("İLETİŞİME GEÇİNİZ \n 05378300911 ARDA SAYGIN");
+            MessageBox.Show("İLETİŞİME GEÇİNİZ \n GÖKAY");
         }
     }
 }
