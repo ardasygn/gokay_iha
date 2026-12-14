@@ -143,6 +143,13 @@ add_library(gokay_cpp_core STATIC
     cpp/src/core/centroid_tf.cpp
     cpp/src/control/module_profiles.cpp
     cpp/src/control/module_manager.cpp
+    cpp/src/control/density_filter.cpp
+    cpp/src/control/arbiter.cpp
+    cpp/src/control/sensor_health.cpp
+    cpp/src/control/fault_monitor.cpp
+    cpp/src/control/mission_fsm.cpp
+    cpp/src/control/safety_supervisor.cpp
+    cpp/src/control/flight_core.cpp
     cpp/src/sensors/nfc_scanner.cpp
     cpp/src/sensors/rangefinder_uart.cpp
     cpp/src/sensors/telemetry_sensors.cpp
@@ -279,4 +286,5 @@ if(GOKAY_BUILD_TESTS)
     target_link_libraries(test_safety_daemon PRIVATE gokay_safetyd_lib)
     gokay_add_gtest(test_pixhawk_mavlink cpp/tests/test_pixhawk_mavlink.cpp)
     gokay_add_gtest(test_sensors cpp/tests/test_sensors.cpp)
+    gokay_add_gtest(test_flight_core cpp/tests/test_flight_core.cpp)
 endif()
