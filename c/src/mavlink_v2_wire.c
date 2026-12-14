@@ -135,6 +135,7 @@ int gokay_mavlink_crc_extra(uint32_t msgid) {
         case GOKAY_MAVLINK_MSG_ID_TIMESYNC:                      return 34;
         case GOKAY_MAVLINK_MSG_ID_DISTANCE_SENSOR:               return 85;
         case GOKAY_MAVLINK_MSG_ID_BATTERY_STATUS:                return 154;
+        case GOKAY_MAVLINK_MSG_ID_STATUSTEXT:                    return 83;
         case GOKAY_MAVLINK_MSG_ID_OBSTACLE_DISTANCE:             return 23;
         case GOKAY_MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4:          return 144;
         default:                                                 return -1;
@@ -626,6 +627,139 @@ size_t gokay_mavlink_encode_esc_telemetry(uint8_t* out_buf,
         GOKAY_MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4, payload, 44U, 144U);
 }
 
+size_t gokay_mavlink_encode_attitude(uint8_t* out_buf,
+                                     size_t buf_cap,
+                                     uint8_t sysid,
+                                     uint8_t compid,
+                                     uint8_t seq,
+                                     const gokay_mav_attitude_t* att) {
+    if (att == NULL) {
+        return 0U;
+    }
+    uint8_t payload[28];
+    put_u32_le(payload + 0, att->time_boot_ms);
+    put_f32_le(payload + 4, att->roll);
+    put_f32_le(payload + 8, att->pitch);
+    put_f32_le(payload + 12, att->yaw);
+    put_f32_le(payload + 16, att->rollspeed);
+    put_f32_le(payload + 20, att->pitchspeed);
+    put_f32_le(payload + 24, att->yawspeed);
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_ATTITUDE, payload, 28U, 39U);
+}
+
+size_t gokay_mavlink_encode_vfr_hud(uint8_t* out_buf,
+                                    size_t buf_cap,
+                                    uint8_t sysid,
+                                    uint8_t compid,
+                                    uint8_t seq,
+                                    const gokay_mav_vfr_hud_t* hud) {
+    if (hud == NULL) {
+        return 0U;
+    }
+    uint8_t payload[20];
+    put_f32_le(payload + 0, hud->airspeed);
+    put_f32_le(payload + 4, hud->groundspeed);
+    put_f32_le(payload + 8, hud->alt);
+    put_f32_le(payload + 12, hud->climb);
+    put_i16_le(payload + 16, hud->heading);
+    put_u16_le(payload + 18, hud->throttle);
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_VFR_HUD, payload, 20U, 20U);
+}
+
+size_t gokay_mavlink_encode_distance_sensor(uint8_t* out_buf,
+                                            size_t buf_cap,
+                                            uint8_t sysid,
+                                            uint8_t compid,
+                                            uint8_t seq,
+                                            const gokay_mav_distance_sensor_t* dist) {
+    if (dist == NULL) {
+        return 0U;
+    }
+    uint8_t payload[39];
+    memset(payload, 0, sizeof(payload));
+    put_u32_le(payload + 0, dist->time_boot_ms);
+    put_u16_le(payload + 4, dist->min_distance_cm);
+    put_u16_le(payload + 6, dist->max_distance_cm);
+    put_u16_le(payload + 8, dist->current_distance_cm);
+    payload[10] = dist->type;
+    payload[11] = dist->id;
+    payload[12] = dist->orientation;
+    payload[13] = dist->covariance;
+    payload[38] = dist->signal_quality;
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_DISTANCE_SENSOR, payload, 39U, 85U);
+}
+
+size_t gokay_mavlink_encode_sys_status(uint8_t* out_buf,
+                                       size_t buf_cap,
+                                       uint8_t sysid,
+                                       uint8_t compid,
+                                       uint8_t seq,
+                                       const gokay_mav_sys_status_t* sys) {
+    if (sys == NULL) {
+        return 0U;
+    }
+    uint8_t payload[43];
+    memset(payload, 0, sizeof(payload));
+    put_u16_le(payload + 14, sys->voltage_mv);
+    put_i16_le(payload + 16, sys->current_ca);
+    {
+        uint8_t rem_u8 = 0U;
+        memcpy(&rem_u8, &sys->battery_remaining, sizeof(rem_u8));
+        payload[30] = rem_u8;
+    }
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_SYS_STATUS, payload, 43U, 124U);
+}
+
+size_t gokay_mavlink_encode_command_ack(uint8_t* out_buf,
+                                        size_t buf_cap,
+                                        uint8_t sysid,
+                                        uint8_t compid,
+                                        uint8_t seq,
+                                        const gokay_mav_command_ack_t* ack) {
+    if (ack == NULL) {
+        return 0U;
+    }
+    uint8_t payload[10];
+    put_u16_le(payload + 0, ack->command);
+    payload[2] = ack->result;
+    payload[3] = ack->progress;
+    put_i32_le(payload + 4, ack->result_param2);
+    payload[8] = ack->target_system;
+    payload[9] = ack->target_component;
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_COMMAND_ACK, payload, 10U, 143U);
+}
+
+size_t gokay_mavlink_encode_statustext(uint8_t* out_buf,
+                                       size_t buf_cap,
+                                       uint8_t sysid,
+                                       uint8_t compid,
+                                       uint8_t seq,
+                                       uint8_t severity,
+                                       const char* text) {
+    if (text == NULL) {
+        return 0U;
+    }
+    uint8_t payload[54];
+    memset(payload, 0, sizeof(payload));
+    payload[0] = severity;
+    for (size_t i = 0U; i < 50U && text[i] != '\0'; ++i) {
+        payload[1U + i] = (uint8_t)text[i];
+    }
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_STATUSTEXT, payload, 54U, 83U);
+}
+
 /* ============================================================================
  * 5. Typed Message Decoders (with MAVLink v2 Zero-Extension)
  * ============================================================================ */
@@ -887,6 +1021,26 @@ int gokay_mavlink_decode_optical_flow_rad(const gokay_mavlink_msg_t* msg, gokay_
     return 1;
 }
 
+int gokay_mavlink_decode_command_long(const gokay_mavlink_msg_t* msg, gokay_mav_command_long_t* out) {
+    if (msg == NULL || out == NULL || msg->msgid != GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
+        return 0;
+    }
+    uint8_t buf[33];
+    zero_extend_payload(msg, buf, sizeof(buf));
+    out->param1 = get_f32_le(buf + 0);
+    out->param2 = get_f32_le(buf + 4);
+    out->param3 = get_f32_le(buf + 8);
+    out->param4 = get_f32_le(buf + 12);
+    out->param5 = get_f32_le(buf + 16);
+    out->param6 = get_f32_le(buf + 20);
+    out->param7 = get_f32_le(buf + 24);
+    out->command = get_u16_le(buf + 28);
+    out->target_system = buf[30];
+    out->target_component = buf[31];
+    out->confirmation = buf[32];
+    return 1;
+}
+
 int gokay_mavlink_decode_command_ack(const gokay_mavlink_msg_t* msg, gokay_mav_command_ack_t* out) {
     if (msg == NULL || out == NULL || msg->msgid != GOKAY_MAVLINK_MSG_ID_COMMAND_ACK) {
         return 0;
@@ -899,5 +1053,19 @@ int gokay_mavlink_decode_command_ack(const gokay_mavlink_msg_t* msg, gokay_mav_c
     out->result_param2 = get_i32_le(buf + 4);
     out->target_system = buf[8];
     out->target_component = buf[9];
+    return 1;
+}
+
+int gokay_mavlink_decode_statustext(const gokay_mavlink_msg_t* msg, gokay_mav_statustext_t* out) {
+    if (msg == NULL || out == NULL || msg->msgid != GOKAY_MAVLINK_MSG_ID_STATUSTEXT) {
+        return 0;
+    }
+    uint8_t buf[54];
+    zero_extend_payload(msg, buf, sizeof(buf));
+    out->severity = buf[0];
+    memcpy(out->text, buf + 1, 50U);
+    out->text[50] = '\0';
+    out->id = get_u16_le(buf + 51);
+    out->chunk_seq = buf[53];
     return 1;
 }

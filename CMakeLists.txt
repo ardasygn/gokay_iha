@@ -4,6 +4,7 @@ project(gokay_native LANGUAGES C CXX)
 
 option(GOKAY_BUILD_RPI_HW "Enable Raspberry Pi 4 hardware targets and flags" OFF)
 option(GOKAY_BUILD_TESTS "Build C11 and C++20 unit tests" ON)
+option(GOKAY_HAS_THERMAL "Enable optional thermal camera support (OFF by default)" OFF)
 option(GOKAY_ENABLE_SANITIZERS "Enable ASan and UBSan on GOKAY native targets" OFF)
 option(GOKAY_ENABLE_TSAN "Enable ThreadSanitizer (TSan) on GOKAY native targets" OFF)
 
@@ -111,15 +112,40 @@ gokay_apply_strict_warnings(gokay_safetyd)
 gokay_apply_sanitizers(gokay_safetyd)
 
 # ==============================================================================
-# 2. Optional libzmq Discovery (Non-RT Control Plane; NEVER linked to gokay_c_abi)
+# 2. Optional Dependencies Discovery (NEVER linked to gokay_c_abi / gokay_safetyd)
 # ==============================================================================
 set(GOKAY_ZMQ_FOUND FALSE)
+set(GOKAY_SQLITE3_FOUND FALSE)
+set(GOKAY_OPENCV_ARUCO_FOUND FALSE)
+set(GOKAY_GSTREAMER_FOUND FALSE)
 if(NOT CMAKE_CROSSCOMPILING OR GOKAY_RPI_SYSROOT)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(LIBZMQ QUIET IMPORTED_TARGET libzmq)
         if(LIBZMQ_FOUND)
             set(GOKAY_ZMQ_FOUND TRUE)
+        endif()
+
+        pkg_check_modules(SQLITE3 QUIET IMPORTED_TARGET sqlite3)
+        if(SQLITE3_FOUND)
+            set(GOKAY_SQLITE3_FOUND TRUE)
+        endif()
+
+        pkg_check_modules(OPENCV4 QUIET IMPORTED_TARGET opencv4)
+        if(OPENCV4_FOUND)
+            find_path(GOKAY_OPENCV_ARUCO_HDR
+                NAMES opencv2/aruco.hpp
+                HINTS ${OPENCV4_INCLUDE_DIRS}
+                PATH_SUFFIXES opencv4
+            )
+            if(GOKAY_OPENCV_ARUCO_HDR)
+                set(GOKAY_OPENCV_ARUCO_FOUND TRUE)
+            endif()
+        endif()
+
+        pkg_check_modules(GSTREAMER QUIET IMPORTED_TARGET gstreamer-1.0)
+        if(GSTREAMER_FOUND)
+            set(GOKAY_GSTREAMER_FOUND TRUE)
         endif()
     endif()
     if(NOT GOKAY_ZMQ_FOUND)
@@ -129,11 +155,18 @@ if(NOT CMAKE_CROSSCOMPILING OR GOKAY_RPI_SYSROOT)
             set(GOKAY_ZMQ_FOUND TRUE)
         endif()
     endif()
+    if(NOT GOKAY_SQLITE3_FOUND)
+        find_path(GOKAY_SQLITE3_INCLUDE_DIR NAMES sqlite3.h)
+        find_library(GOKAY_SQLITE3_LIBRARY NAMES sqlite3)
+        if(GOKAY_SQLITE3_INCLUDE_DIR AND GOKAY_SQLITE3_LIBRARY)
+            set(GOKAY_SQLITE3_FOUND TRUE)
+        endif()
+    endif()
 endif()
 
 # ==============================================================================
 # 3. C++20 Core Library (Clock, SHM Bus, ZMQ Control Bus, TimeSync, CentroidTF,
-#    Modular Payload Profiles)
+#    Modular Payload Profiles, Autonomy #10, Camera/ArUco #11, Core 0 #14)
 # ==============================================================================
 add_library(gokay_cpp_core STATIC
     cpp/src/core/clock.cpp
@@ -150,10 +183,19 @@ add_library(gokay_cpp_core STATIC
     cpp/src/control/mission_fsm.cpp
     cpp/src/control/safety_supervisor.cpp
     cpp/src/control/flight_core.cpp
+    cpp/src/algorithms/autonomous_nav.cpp
+    cpp/src/algorithms/collision_avoidance.cpp
+    cpp/src/algorithms/precision_landing.cpp
+    cpp/src/algorithms/pilot_override.cpp
+    cpp/src/vision/camera_capture.cpp
+    cpp/src/vision/aruco_detector.cpp
+    cpp/src/storage/blackbox_sqlite.cpp
     cpp/src/sensors/nfc_scanner.cpp
     cpp/src/sensors/rangefinder_uart.cpp
     cpp/src/sensors/telemetry_sensors.cpp
     cpp/src/comms/pixhawk_mavlink.cpp
+    cpp/src/comms/gcs_gateway.cpp
+    cpp/src/comms/rf_bridge.cpp
 )
 add_library(gokay::cpp_core ALIAS gokay_cpp_core)
 
@@ -168,16 +210,50 @@ target_link_libraries(gokay_cpp_core
         Threads::Threads
 )
 
+if(GOKAY_HAS_THERMAL)
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_THERMAL=1)
+else()
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_THERMAL=0)
+endif()
+
 if(GOKAY_ZMQ_FOUND)
     target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_ZMQ=1)
     if(TARGET PkgConfig::LIBZMQ)
         target_link_libraries(gokay_cpp_core PRIVATE PkgConfig::LIBZMQ)
     else()
-        target_include_directories(gokay_cpp_core PRIVATE "${GOKAY_ZMQ_INCLUDE_DIR}")
+        target_include_directories(gokay_cpp_core SYSTEM PRIVATE "${GOKAY_ZMQ_INCLUDE_DIR}")
         target_link_libraries(gokay_cpp_core PRIVATE "${GOKAY_ZMQ_LIBRARY}")
     endif()
 else()
     target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_ZMQ=0)
+endif()
+
+if(GOKAY_SQLITE3_FOUND)
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_SQLITE3=1)
+    if(TARGET PkgConfig::SQLITE3)
+        target_link_libraries(gokay_cpp_core PRIVATE PkgConfig::SQLITE3)
+    else()
+        target_include_directories(gokay_cpp_core SYSTEM PRIVATE "${GOKAY_SQLITE3_INCLUDE_DIR}")
+        target_link_libraries(gokay_cpp_core PRIVATE "${GOKAY_SQLITE3_LIBRARY}")
+    endif()
+else()
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_SQLITE3=0)
+endif()
+
+if(GOKAY_OPENCV_ARUCO_FOUND)
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_OPENCV_ARUCO=1)
+    target_include_directories(gokay_cpp_core SYSTEM PRIVATE ${OPENCV4_INCLUDE_DIRS})
+    target_link_libraries(gokay_cpp_core PRIVATE PkgConfig::OPENCV4)
+else()
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_OPENCV_ARUCO=0)
+endif()
+
+if(GOKAY_GSTREAMER_FOUND)
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_GSTREAMER=1)
+    target_include_directories(gokay_cpp_core SYSTEM PRIVATE ${GSTREAMER_INCLUDE_DIRS})
+    target_link_libraries(gokay_cpp_core PRIVATE PkgConfig::GSTREAMER)
+else()
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_GSTREAMER=0)
 endif()
 
 set_target_properties(gokay_cpp_core PROPERTIES
@@ -287,4 +363,7 @@ if(GOKAY_BUILD_TESTS)
     gokay_add_gtest(test_pixhawk_mavlink cpp/tests/test_pixhawk_mavlink.cpp)
     gokay_add_gtest(test_sensors cpp/tests/test_sensors.cpp)
     gokay_add_gtest(test_flight_core cpp/tests/test_flight_core.cpp)
+    gokay_add_gtest(test_autonomy_algorithms cpp/tests/test_autonomy_algorithms.cpp)
+    gokay_add_gtest(test_camera_aruco cpp/tests/test_camera_aruco.cpp)
+    gokay_add_gtest(test_storage_gcs_rf cpp/tests/test_storage_gcs_rf.cpp)
 endif()

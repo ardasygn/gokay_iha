@@ -1,0 +1,300 @@
+#include "gokay/gcs_gateway.hpp"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace gokay {
+
+GcsGateway::GcsGateway(GcsGatewayConfig cfg) noexcept
+    : cfg_(std::move(cfg)) {
+    gokay_mavlink_parser_init(&parser_);
+}
+
+GcsGateway::~GcsGateway() {
+    close();
+}
+
+bool GcsGateway::open() {
+    if (sock_fd_ >= 0) {
+        return true;
+    }
+
+    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+
+    const int reuse = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        ::close(fd);
+        return false;
+    }
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(cfg_.udp_port);
+    if (cfg_.bind_ip.empty() || cfg_.bind_ip == "0.0.0.0") {
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    } else if (::inet_pton(AF_INET, cfg_.bind_ip.c_str(), &addr.sin_addr) != 1) {
+        ::close(fd);
+        return false;
+    }
+
+    if (::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+        ::close(fd);
+        return false;
+    }
+
+    sockaddr_in bound{};
+    socklen_t len = sizeof(bound);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len) == 0) {
+        bound_port_ = ntohs(bound.sin_port);
+    } else {
+        bound_port_ = cfg_.udp_port;
+    }
+
+    sock_fd_ = fd;
+    gokay_mavlink_parser_init(&parser_);
+    return true;
+}
+
+void GcsGateway::close() noexcept {
+    if (sock_fd_ >= 0) {
+        ::close(sock_fd_);
+        sock_fd_ = -1;
+    }
+    bound_port_ = 0U;
+}
+
+void GcsGateway::add_peer(const std::string& ip, uint16_t port) {
+    in_addr addr{};
+    if (::inet_pton(AF_INET, ip.c_str(), &addr) != 1 || port == 0U) {
+        return;
+    }
+    (void)register_peer_addr(addr.s_addr, htons(port));
+}
+
+bool GcsGateway::register_peer_addr(uint32_t ip_net, uint16_t port_net) {
+    for (const auto& p : peers_) {
+        if (p.ip_net_order == ip_net && p.port_net_order == port_net) {
+            return false;
+        }
+    }
+    peers_.push_back(PeerAddr{ip_net, port_net});
+    return true;
+}
+
+bool GcsGateway::send_bytes_to_peer(const PeerAddr& peer, const uint8_t* data, std::size_t len) {
+    if (sock_fd_ < 0 || data == nullptr || len == 0U) {
+        return false;
+    }
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = peer.ip_net_order;
+    dst.sin_port = peer.port_net_order;
+    const ssize_t sent = ::sendto(
+        sock_fd_, data, len, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    if (sent == static_cast<ssize_t>(len)) {
+        ++tx_packets_;
+        return true;
+    }
+    return false;
+}
+
+std::size_t GcsGateway::broadcast_bytes(const uint8_t* data, std::size_t len) {
+    std::size_t count = 0U;
+    for (const auto& p : peers_) {
+        if (send_bytes_to_peer(p, data, len)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t GcsGateway::send_telemetry(const GcsTelemetrySnapshot& snap) {
+    if (sock_fd_ < 0 || peers_.empty()) {
+        return 0U;
+    }
+
+    std::size_t frames_sent = 0U;
+    uint8_t buf[GOKAY_MAV_MAX_FRAME_LEN]{};
+
+    // 1. HEARTBEAT
+    {
+        uint8_t base_mode = GOKAY_MAV_MODE_FLAG_CUSTOM;
+        if (snap.armed) {
+            base_mode |= GOKAY_MAV_MODE_FLAG_ARMED;
+        }
+        const std::size_t n = gokay_mavlink_encode_heartbeat(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++,
+            GOKAY_MAV_TYPE_QUADROTOR, GOKAY_MAV_AUTOPILOT_ARDUPILOT,
+            base_mode, static_cast<uint32_t>(snap.phase), GOKAY_MAV_STATE_ACTIVE);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 2. GPS_RAW_INT
+    {
+        gokay_mav_gps_raw_t gps{};
+        gps.time_usec = snap.time_usec;
+        gps.lat_1e7 = snap.lat_1e7;
+        gps.lon_1e7 = snap.lon_1e7;
+        gps.alt_mm = snap.alt_mm;
+        gps.eph = 100U;
+        gps.epv = 120U;
+        gps.fix_type = snap.gps_fix_type;
+        gps.satellites_visible = snap.satellites_visible;
+        const std::size_t n = gokay_mavlink_encode_gps_raw_int(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &gps);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 3. ATTITUDE
+    {
+        gokay_mav_attitude_t att{};
+        att.time_boot_ms = snap.time_boot_ms;
+        att.roll = snap.roll_rad;
+        att.pitch = snap.pitch_rad;
+        att.yaw = snap.yaw_rad;
+        const std::size_t n = gokay_mavlink_encode_attitude(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &att);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 4. DISTANCE_SENSOR (altimeter / LiDAR)
+    {
+        gokay_mav_distance_sensor_t dist{};
+        dist.time_boot_ms = snap.time_boot_ms;
+        dist.min_distance_cm = snap.altimeter_min_cm;
+        dist.max_distance_cm = snap.altimeter_max_cm;
+        dist.current_distance_cm = snap.altimeter_distance_cm;
+        dist.type = 0U;
+        dist.id = 0U;
+        dist.orientation = 25U;  // MAV_SENSOR_ROTATION_PITCH_270 (downward)
+        const std::size_t n = gokay_mavlink_encode_distance_sensor(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &dist);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 5. VFR_HUD
+    {
+        gokay_mav_vfr_hud_t hud{};
+        hud.airspeed = snap.groundspeed_mps;
+        hud.groundspeed = snap.groundspeed_mps;
+        hud.alt = snap.alt_m;
+        hud.climb = snap.climb_mps;
+        hud.heading = snap.heading_deg;
+        hud.throttle = snap.throttle_pct;
+        const std::size_t n = gokay_mavlink_encode_vfr_hud(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &hud);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 6. SYS_STATUS
+    {
+        gokay_mav_sys_status_t sys{};
+        sys.voltage_mv = snap.battery_mv;
+        sys.current_ca = snap.current_ca;
+        sys.battery_remaining = snap.battery_remaining_pct;
+        const std::size_t n = gokay_mavlink_encode_sys_status(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &sys);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 7. STATUSTEXT carrying MissionPhase + active ModuleMode
+    {
+        char text[51]{};
+        const auto phase_sv = to_string(snap.phase);
+        const auto mode_sv = to_string(snap.module_mode);
+        std::snprintf(
+            text, sizeof(text), "GOKAY PHASE=%.*s MODE=%.*s",
+            static_cast<int>(phase_sv.size()), phase_sv.data(),
+            static_cast<int>(mode_sv.size()), mode_sv.data());
+        const std::size_t n = gokay_mavlink_encode_statustext(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, 6U /* MAV_SEVERITY_INFO */, text);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    return frames_sent;
+}
+
+std::size_t GcsGateway::poll_rx(const GcsCommandHandler& handler) {
+    if (sock_fd_ < 0) {
+        return 0U;
+    }
+
+    std::size_t processed = 0U;
+    uint8_t rx_buf[1024]{};
+
+    while (true) {
+        sockaddr_in src{};
+        socklen_t slen = sizeof(src);
+        const ssize_t nread = ::recvfrom(
+            sock_fd_, rx_buf, sizeof(rx_buf), 0,
+            reinterpret_cast<sockaddr*>(&src), &slen);
+        if (nread < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            }
+            break;
+        }
+        if (nread == 0) {
+            break;
+        }
+
+        const PeerAddr sender{src.sin_addr.s_addr, src.sin_port};
+        (void)register_peer_addr(sender.ip_net_order, sender.port_net_order);
+
+        gokay_mavlink_msg_t msg{};
+        for (ssize_t i = 0; i < nread; ++i) {
+            if (gokay_mavlink_parse_byte(&parser_, rx_buf[i], &msg) == 1) {
+                gokay_mav_command_long_t cmd{};
+                if (gokay_mavlink_decode_command_long(&msg, &cmd) == 1) {
+                    ++rx_commands_;
+                    ++processed;
+                    const uint8_t result = handler ? handler(cmd) : 3U;
+
+                    gokay_mav_command_ack_t ack{};
+                    ack.command = cmd.command;
+                    ack.result = result;
+                    ack.progress = 100U;
+                    ack.target_system = msg.sysid;
+                    ack.target_component = msg.compid;
+
+                    uint8_t ack_buf[GOKAY_MAV_MAX_FRAME_LEN]{};
+                    const std::size_t ack_len = gokay_mavlink_encode_command_ack(
+                        ack_buf, sizeof(ack_buf), cfg_.sysid, cfg_.compid, tx_seq_++, &ack);
+                    if (ack_len > 0U) {
+                        (void)send_bytes_to_peer(sender, ack_buf, ack_len);
+                    }
+                }
+            }
+        }
+    }
+
+    return processed;
+}
+
+}  // namespace gokay

@@ -47,7 +47,7 @@ jobs:
       - name: Install C/C++ build and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev binutils libzmq3-dev pkg-config
+          sudo apt-get install -y cmake ninja-build libgtest-dev binutils libzmq3-dev pkg-config libsqlite3-dev libopencv-dev libopencv-contrib-dev
 
       - name: Verify zero forbidden legacy payload symbols in c/ and cpp/
         run: |

@@ -39,6 +39,7 @@ extern "C" {
 #define GOKAY_MAVLINK_MSG_ID_TIMESYNC                       111U
 #define GOKAY_MAVLINK_MSG_ID_DISTANCE_SENSOR                132U
 #define GOKAY_MAVLINK_MSG_ID_BATTERY_STATUS                 147U
+#define GOKAY_MAVLINK_MSG_ID_STATUSTEXT                     253U
 #define GOKAY_MAVLINK_MSG_ID_OBSTACLE_DISTANCE              330U
 #define GOKAY_MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4           11030U
 
@@ -242,6 +243,27 @@ typedef struct {
     uint8_t  target_component;
 } gokay_mav_command_ack_t;
 
+typedef struct {
+    float    param1;
+    float    param2;
+    float    param3;
+    float    param4;
+    float    param5;
+    float    param6;
+    float    param7;
+    uint16_t command;
+    uint8_t  target_system;
+    uint8_t  target_component;
+    uint8_t  confirmation;
+} gokay_mav_command_long_t;
+
+typedef struct {
+    uint8_t  severity;
+    char     text[51];
+    uint16_t id;
+    uint8_t  chunk_seq;
+} gokay_mav_statustext_t;
+
 /* CRC & Metadata Lookup */
 int gokay_mavlink_crc_extra(uint32_t msgid);
 uint16_t gokay_mavlink_crc_accumulate(uint8_t data, uint16_t crc);
@@ -362,6 +384,49 @@ size_t gokay_mavlink_encode_esc_telemetry(uint8_t* out_buf,
                                           uint8_t seq,
                                           const gokay_mav_esc_telemetry_t* esc);
 
+size_t gokay_mavlink_encode_attitude(uint8_t* out_buf,
+                                     size_t buf_cap,
+                                     uint8_t sysid,
+                                     uint8_t compid,
+                                     uint8_t seq,
+                                     const gokay_mav_attitude_t* att);
+
+size_t gokay_mavlink_encode_vfr_hud(uint8_t* out_buf,
+                                    size_t buf_cap,
+                                    uint8_t sysid,
+                                    uint8_t compid,
+                                    uint8_t seq,
+                                    const gokay_mav_vfr_hud_t* hud);
+
+size_t gokay_mavlink_encode_distance_sensor(uint8_t* out_buf,
+                                            size_t buf_cap,
+                                            uint8_t sysid,
+                                            uint8_t compid,
+                                            uint8_t seq,
+                                            const gokay_mav_distance_sensor_t* dist);
+
+size_t gokay_mavlink_encode_sys_status(uint8_t* out_buf,
+                                       size_t buf_cap,
+                                       uint8_t sysid,
+                                       uint8_t compid,
+                                       uint8_t seq,
+                                       const gokay_mav_sys_status_t* sys);
+
+size_t gokay_mavlink_encode_command_ack(uint8_t* out_buf,
+                                        size_t buf_cap,
+                                        uint8_t sysid,
+                                        uint8_t compid,
+                                        uint8_t seq,
+                                        const gokay_mav_command_ack_t* ack);
+
+size_t gokay_mavlink_encode_statustext(uint8_t* out_buf,
+                                       size_t buf_cap,
+                                       uint8_t sysid,
+                                       uint8_t compid,
+                                       uint8_t seq,
+                                       uint8_t severity,
+                                       const char* text);
+
 /* Decoders (return 1 on matching msgid, 0 otherwise; handles MAVLink v2 zero-trim) */
 int gokay_mavlink_decode_heartbeat(const gokay_mavlink_msg_t* msg, gokay_mav_heartbeat_t* out);
 int gokay_mavlink_decode_timesync(const gokay_mavlink_msg_t* msg, gokay_mav_timesync_t* out);
@@ -378,7 +443,9 @@ int gokay_mavlink_decode_battery_status(const gokay_mavlink_msg_t* msg, gokay_ma
 int gokay_mavlink_decode_esc_telemetry(const gokay_mavlink_msg_t* msg, gokay_mav_esc_telemetry_t* out);
 int gokay_mavlink_decode_optical_flow(const gokay_mavlink_msg_t* msg, gokay_mav_optical_flow_t* out);
 int gokay_mavlink_decode_optical_flow_rad(const gokay_mavlink_msg_t* msg, gokay_mav_optical_flow_rad_t* out);
+int gokay_mavlink_decode_command_long(const gokay_mavlink_msg_t* msg, gokay_mav_command_long_t* out);
 int gokay_mavlink_decode_command_ack(const gokay_mavlink_msg_t* msg, gokay_mav_command_ack_t* out);
+int gokay_mavlink_decode_statustext(const gokay_mavlink_msg_t* msg, gokay_mav_statustext_t* out);
 
 #ifdef __cplusplus
 }
