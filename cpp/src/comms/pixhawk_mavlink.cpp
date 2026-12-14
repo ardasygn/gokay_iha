@@ -128,6 +128,8 @@ bool PixhawkMavlinkBridge::open_serial(std::string_view device_path, int baudrat
     uart_lock_held_ = true;
     is_udp_ = false;
     has_udp_peer_ = false;
+    has_home_ref_ = false;
+    has_local_ned_ = false;
     local_udp_port_ = 0U;
     last_errno_ = 0;
     return true;
@@ -236,6 +238,8 @@ void PixhawkMavlinkBridge::close(bool unlink_owned_shm) noexcept {
     uart_lock_held_ = false;
     is_udp_ = false;
     has_udp_peer_ = false;
+    has_home_ref_ = false;
+    has_local_ned_ = false;
     local_udp_port_ = 0U;
 
     if (shm_opened_) {
@@ -428,9 +432,11 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
                 }
                 last_gps_slot_.seq = ++gps_seq_;
                 last_gps_slot_.timestamp_ns = now_ns;
-                last_gps_slot_.north_mm = static_cast<int64_t>(std::llround(north_m * 1000.0));
-                last_gps_slot_.east_mm = static_cast<int64_t>(std::llround(east_m * 1000.0));
-                last_gps_slot_.down_mm = static_cast<int32_t>(std::llround(down_m * 1000.0));
+                if (!has_local_ned_) {
+                    last_gps_slot_.north_mm = static_cast<int64_t>(std::llround(north_m * 1000.0));
+                    last_gps_slot_.east_mm = static_cast<int64_t>(std::llround(east_m * 1000.0));
+                    last_gps_slot_.down_mm = static_cast<int32_t>(std::llround(down_m * 1000.0));
+                }
                 last_gps_slot_.lat_1e7 = gps.lat_1e7;
                 last_gps_slot_.lon_1e7 = gps.lon_1e7;
                 last_gps_slot_.alt_msl_mm = gps.alt_mm;
@@ -454,6 +460,7 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
                 last_gps_slot_.north_mm = static_cast<int64_t>(std::llround(ned.x * 1000.0));
                 last_gps_slot_.east_mm = static_cast<int64_t>(std::llround(ned.y * 1000.0));
                 last_gps_slot_.down_mm = static_cast<int32_t>(std::llround(ned.z * 1000.0));
+                has_local_ned_ = true;
                 last_gps_slot_.valid = 1U;
                 stamp_slot_crc32(last_gps_slot_);
                 if (shm_opened_ && gps_writer_.is_open()) {
@@ -900,6 +907,40 @@ bool PixhawkMavlinkBridge::send_takeoff(float altitude_m) {
                                                             0U,
                                                             0.0f, 0.0f, 0.0f, 0.0f,
                                                             0.0f, 0.0f, altitude_m);
+    return n > 0U && write_transport(frame, n) > 0;
+}
+
+bool PixhawkMavlinkBridge::send_land() {
+    uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
+    const std::size_t n = gokay_mavlink_encode_command_long(frame,
+                                                            sizeof(frame),
+                                                            cfg_.sysid,
+                                                            cfg_.compid,
+                                                            wire_seq_++,
+                                                            cfg_.target_sysid,
+                                                            cfg_.target_compid,
+                                                            GOKAY_MAV_CMD_NAV_LAND,
+                                                            0U,
+                                                            0.0f, 0.0f, 0.0f, 0.0f,
+                                                            0.0f, 0.0f, 0.0f);
+    return n > 0U && write_transport(frame, n) > 0;
+}
+
+bool PixhawkMavlinkBridge::send_message_interval(uint32_t msg_id, float interval_us) {
+    constexpr uint16_t kMavCmdSetMessageInterval = 511U;
+    uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
+    const std::size_t n = gokay_mavlink_encode_command_long(frame,
+                                                            sizeof(frame),
+                                                            cfg_.sysid,
+                                                            cfg_.compid,
+                                                            wire_seq_++,
+                                                            cfg_.target_sysid,
+                                                            cfg_.target_compid,
+                                                            kMavCmdSetMessageInterval,
+                                                            0U,
+                                                            static_cast<float>(msg_id),
+                                                            interval_us,
+                                                            0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     return n > 0U && write_transport(frame, n) > 0;
 }
 

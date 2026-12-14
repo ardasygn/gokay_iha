@@ -124,8 +124,10 @@ int gokay_mavlink_crc_extra(uint32_t msgid) {
         case GOKAY_MAVLINK_MSG_ID_GPS_RAW_INT:                   return 24;
         case GOKAY_MAVLINK_MSG_ID_ATTITUDE:                      return 39;
         case GOKAY_MAVLINK_MSG_ID_LOCAL_POSITION_NED:            return 185;
+        case GOKAY_MAVLINK_MSG_ID_GLOBAL_POSITION_INT:           return 104;
         case GOKAY_MAVLINK_MSG_ID_SERVO_OUTPUT_RAW:              return 222;
         case GOKAY_MAVLINK_MSG_ID_RC_CHANNELS:                   return 118;
+        case GOKAY_MAVLINK_MSG_ID_MANUAL_CONTROL:                return 243;
         case GOKAY_MAVLINK_MSG_ID_VFR_HUD:                       return 20;
         case GOKAY_MAVLINK_MSG_ID_COMMAND_LONG:                  return 152;
         case GOKAY_MAVLINK_MSG_ID_COMMAND_ACK:                   return 143;
@@ -529,6 +531,30 @@ size_t gokay_mavlink_encode_gps_raw_int(uint8_t* out_buf,
         GOKAY_MAVLINK_MSG_ID_GPS_RAW_INT, payload, 52U, 24U);
 }
 
+size_t gokay_mavlink_encode_global_position_int(uint8_t* out_buf,
+                                                size_t buf_cap,
+                                                uint8_t sysid,
+                                                uint8_t compid,
+                                                uint8_t seq,
+                                                const gokay_mav_global_pos_int_t* pos) {
+    if (pos == NULL) {
+        return 0U;
+    }
+    uint8_t payload[28];
+    put_u32_le(payload + 0, pos->time_boot_ms);
+    put_i32_le(payload + 4, pos->lat_1e7);
+    put_i32_le(payload + 8, pos->lon_1e7);
+    put_i32_le(payload + 12, pos->alt_mm);
+    put_i32_le(payload + 16, pos->relative_alt_mm);
+    put_i16_le(payload + 20, pos->vx_cms);
+    put_i16_le(payload + 22, pos->vy_cms);
+    put_i16_le(payload + 24, pos->vz_cms);
+    put_u16_le(payload + 26, pos->hdg_cdeg);
+    return gokay_mavlink_encode_frame(
+        out_buf, buf_cap, sysid, compid, seq,
+        GOKAY_MAVLINK_MSG_ID_GLOBAL_POSITION_INT, payload, 28U, 104U);
+}
+
 size_t gokay_mavlink_encode_rc_channels(uint8_t* out_buf,
                                         size_t buf_cap,
                                         uint8_t sysid,
@@ -825,6 +851,24 @@ int gokay_mavlink_decode_local_pos_ned(const gokay_mavlink_msg_t* msg, gokay_mav
     return 1;
 }
 
+int gokay_mavlink_decode_global_position_int(const gokay_mavlink_msg_t* msg, gokay_mav_global_pos_int_t* out) {
+    if (msg == NULL || out == NULL || msg->msgid != GOKAY_MAVLINK_MSG_ID_GLOBAL_POSITION_INT) {
+        return 0;
+    }
+    uint8_t buf[28];
+    zero_extend_payload(msg, buf, sizeof(buf));
+    out->time_boot_ms = get_u32_le(buf + 0);
+    out->lat_1e7 = get_i32_le(buf + 4);
+    out->lon_1e7 = get_i32_le(buf + 8);
+    out->alt_mm = get_i32_le(buf + 12);
+    out->relative_alt_mm = get_i32_le(buf + 16);
+    out->vx_cms = get_i16_le(buf + 20);
+    out->vy_cms = get_i16_le(buf + 22);
+    out->vz_cms = get_i16_le(buf + 24);
+    out->hdg_cdeg = get_u16_le(buf + 26);
+    return 1;
+}
+
 int gokay_mavlink_decode_attitude(const gokay_mavlink_msg_t* msg, gokay_mav_attitude_t* out) {
     if (msg == NULL || out == NULL || msg->msgid != GOKAY_MAVLINK_MSG_ID_ATTITUDE) {
         return 0;
@@ -1067,5 +1111,20 @@ int gokay_mavlink_decode_statustext(const gokay_mavlink_msg_t* msg, gokay_mav_st
     out->text[50] = '\0';
     out->id = get_u16_le(buf + 51);
     out->chunk_seq = buf[53];
+    return 1;
+}
+
+int gokay_mavlink_decode_manual_control(const gokay_mavlink_msg_t* msg, gokay_mav_manual_control_t* out) {
+    if (msg == NULL || out == NULL || msg->msgid != GOKAY_MAVLINK_MSG_ID_MANUAL_CONTROL) {
+        return 0;
+    }
+    uint8_t buf[11];
+    zero_extend_payload(msg, buf, sizeof(buf));
+    out->x = get_i16_le(buf + 0);
+    out->y = get_i16_le(buf + 2);
+    out->z = get_i16_le(buf + 4);
+    out->r = get_i16_le(buf + 6);
+    out->buttons = get_u16_le(buf + 8);
+    out->target = buf[10];
     return 1;
 }

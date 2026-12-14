@@ -313,6 +313,23 @@ target_link_libraries(gokay_launcher PRIVATE gokay_cpp_core)
 gokay_apply_strict_warnings(gokay_launcher)
 gokay_apply_sanitizers(gokay_launcher)
 
+add_executable(gokay_gazebo_sitl
+    cpp/src/runtime/gokay_gazebo_sitl.cpp
+)
+set_target_properties(gokay_gazebo_sitl PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(gokay_gazebo_sitl
+    PRIVATE
+        gokay_cpp_core
+        gokay_safetyd_lib
+        gokay_c_abi
+)
+gokay_apply_strict_warnings(gokay_gazebo_sitl)
+gokay_apply_sanitizers(gokay_gazebo_sitl)
+
 # ==============================================================================
 # 5. Unit Tests (Pure C11 + GoogleTest C++20)
 # ==============================================================================

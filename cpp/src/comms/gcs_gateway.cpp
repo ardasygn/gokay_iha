@@ -1,10 +1,13 @@
 #include "gokay/gcs_gateway.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -83,7 +86,55 @@ void GcsGateway::add_peer(const std::string& ip, uint16_t port) {
     (void)register_peer_addr(addr.s_addr, htons(port));
 }
 
+bool GcsGateway::add_peer_hostname(const std::string& host,
+                                   uint16_t port,
+                                   std::string* resolved_ip_out) {
+    if (host.empty() || port == 0U) {
+        return false;
+    }
+    in_addr direct{};
+    if (::inet_pton(AF_INET, host.c_str(), &direct) == 1) {
+        if (resolved_ip_out != nullptr) {
+            *resolved_ip_out = host;
+        }
+        (void)register_peer_addr(direct.s_addr, htons(port));
+        return true;
+    }
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    addrinfo* res = nullptr;
+    if (::getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || res == nullptr) {
+        return false;
+    }
+
+    bool resolved = false;
+    for (addrinfo* it = res; it != nullptr; it = it->ai_next) {
+        if (it->ai_family == AF_INET && it->ai_addr != nullptr) {
+            const auto* sin = reinterpret_cast<const sockaddr_in*>(it->ai_addr);
+            char ip_buf[INET_ADDRSTRLEN]{};
+            if (::inet_ntop(AF_INET, &sin->sin_addr, ip_buf, sizeof(ip_buf)) != nullptr) {
+                if (resolved_ip_out != nullptr) {
+                    *resolved_ip_out = ip_buf;
+                }
+                (void)register_peer_addr(sin->sin_addr.s_addr, htons(port));
+                resolved = true;
+                break;
+            }
+        }
+    }
+    ::freeaddrinfo(res);
+    return resolved;
+}
+
 bool GcsGateway::register_peer_addr(uint32_t ip_net, uint16_t port_net) {
+    if (port_net == 0U) {
+        return false;
+    }
+    if (bound_port_ != 0U && ip_net == htonl(INADDR_LOOPBACK) && port_net == htons(bound_port_)) {
+        return false;
+    }
     for (const auto& p : peers_) {
         if (p.ip_net_order == ip_net && p.port_net_order == port_net) {
             return false;
@@ -137,7 +188,7 @@ std::size_t GcsGateway::send_telemetry(const GcsTelemetrySnapshot& snap) {
         const std::size_t n = gokay_mavlink_encode_heartbeat(
             buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++,
             GOKAY_MAV_TYPE_QUADROTOR, GOKAY_MAV_AUTOPILOT_ARDUPILOT,
-            base_mode, static_cast<uint32_t>(snap.phase), GOKAY_MAV_STATE_ACTIVE);
+            base_mode, snap.custom_mode, GOKAY_MAV_STATE_ACTIVE);
         if (n > 0U && broadcast_bytes(buf, n) > 0U) {
             ++frames_sent;
         }
@@ -156,6 +207,27 @@ std::size_t GcsGateway::send_telemetry(const GcsTelemetrySnapshot& snap) {
         gps.satellites_visible = snap.satellites_visible;
         const std::size_t n = gokay_mavlink_encode_gps_raw_int(
             buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &gps);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
+    // 2b. GLOBAL_POSITION_INT (#33 - Live GPS + relative_alt + heading for YKI/Mobile Map)
+    {
+        gokay_mav_global_pos_int_t gp{};
+        gp.time_boot_ms = snap.time_boot_ms;
+        gp.lat_1e7 = snap.lat_1e7;
+        gp.lon_1e7 = snap.lon_1e7;
+        gp.alt_mm = snap.alt_mm;
+        gp.relative_alt_mm = (snap.relative_alt_mm != 0 || snap.alt_m == 0.0f)
+                                 ? snap.relative_alt_mm
+                                 : static_cast<int32_t>(std::llround(snap.alt_m * 1000.0f));
+        gp.vx_cms = static_cast<int16_t>(std::clamp(snap.vx_mps * 100.0f, -32000.0f, 32000.0f));
+        gp.vy_cms = static_cast<int16_t>(std::clamp(snap.vy_mps * 100.0f, -32000.0f, 32000.0f));
+        gp.vz_cms = static_cast<int16_t>(std::clamp(snap.vz_mps * 100.0f, -32000.0f, 32000.0f));
+        gp.hdg_cdeg = snap.heading_cdeg;
+        const std::size_t n = gokay_mavlink_encode_global_position_int(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, &gp);
         if (n > 0U && broadcast_bytes(buf, n) > 0U) {
             ++frames_sent;
         }
@@ -240,7 +312,8 @@ std::size_t GcsGateway::send_telemetry(const GcsTelemetrySnapshot& snap) {
     return frames_sent;
 }
 
-std::size_t GcsGateway::poll_rx(const GcsCommandHandler& handler) {
+std::size_t GcsGateway::poll_rx(const GcsCommandHandler& handler,
+                                const GcsManualControlHandler& manual_handler) {
     if (sock_fd_ < 0) {
         return 0U;
     }
@@ -288,6 +361,14 @@ std::size_t GcsGateway::poll_rx(const GcsCommandHandler& handler) {
                         ack_buf, sizeof(ack_buf), cfg_.sysid, cfg_.compid, tx_seq_++, &ack);
                     if (ack_len > 0U) {
                         (void)send_bytes_to_peer(sender, ack_buf, ack_len);
+                    }
+                } else {
+                    gokay_mav_manual_control_t mc{};
+                    if (gokay_mavlink_decode_manual_control(&msg, &mc) == 1) {
+                        ++processed;
+                        if (manual_handler) {
+                            manual_handler(mc);
+                        }
                     }
                 }
             }

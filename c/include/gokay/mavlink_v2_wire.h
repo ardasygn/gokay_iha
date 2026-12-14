@@ -28,8 +28,10 @@ extern "C" {
 #define GOKAY_MAVLINK_MSG_ID_GPS_RAW_INT                    24U
 #define GOKAY_MAVLINK_MSG_ID_ATTITUDE                       30U
 #define GOKAY_MAVLINK_MSG_ID_LOCAL_POSITION_NED             32U
+#define GOKAY_MAVLINK_MSG_ID_GLOBAL_POSITION_INT            33U
 #define GOKAY_MAVLINK_MSG_ID_SERVO_OUTPUT_RAW               36U
 #define GOKAY_MAVLINK_MSG_ID_RC_CHANNELS                    65U
+#define GOKAY_MAVLINK_MSG_ID_MANUAL_CONTROL                 69U
 #define GOKAY_MAVLINK_MSG_ID_VFR_HUD                        74U
 #define GOKAY_MAVLINK_MSG_ID_COMMAND_LONG                   76U
 #define GOKAY_MAVLINK_MSG_ID_COMMAND_ACK                    77U
@@ -126,6 +128,18 @@ typedef struct {
     float    vy;
     float    vz;
 } gokay_mav_local_pos_ned_t;
+
+typedef struct {
+    uint32_t time_boot_ms;
+    int32_t  lat_1e7;
+    int32_t  lon_1e7;
+    int32_t  alt_mm;
+    int32_t  relative_alt_mm;
+    int16_t  vx_cms;
+    int16_t  vy_cms;
+    int16_t  vz_cms;
+    uint16_t hdg_cdeg;
+} gokay_mav_global_pos_int_t;
 
 typedef struct {
     uint32_t time_boot_ms;
@@ -264,6 +278,15 @@ typedef struct {
     uint8_t  chunk_seq;
 } gokay_mav_statustext_t;
 
+typedef struct {
+    int16_t  x;
+    int16_t  y;
+    int16_t  z;
+    int16_t  r;
+    uint16_t buttons;
+    uint8_t  target;
+} gokay_mav_manual_control_t;
+
 /* CRC & Metadata Lookup */
 int gokay_mavlink_crc_extra(uint32_t msgid);
 uint16_t gokay_mavlink_crc_accumulate(uint8_t data, uint16_t crc);
@@ -356,6 +379,13 @@ size_t gokay_mavlink_encode_gps_raw_int(uint8_t* out_buf,
                                         uint8_t seq,
                                         const gokay_mav_gps_raw_t* gps);
 
+size_t gokay_mavlink_encode_global_position_int(uint8_t* out_buf,
+                                                size_t buf_cap,
+                                                uint8_t sysid,
+                                                uint8_t compid,
+                                                uint8_t seq,
+                                                const gokay_mav_global_pos_int_t* pos);
+
 size_t gokay_mavlink_encode_rc_channels(uint8_t* out_buf,
                                         size_t buf_cap,
                                         uint8_t sysid,
@@ -432,6 +462,7 @@ int gokay_mavlink_decode_heartbeat(const gokay_mavlink_msg_t* msg, gokay_mav_hea
 int gokay_mavlink_decode_timesync(const gokay_mavlink_msg_t* msg, gokay_mav_timesync_t* out);
 int gokay_mavlink_decode_gps_raw_int(const gokay_mavlink_msg_t* msg, gokay_mav_gps_raw_t* out);
 int gokay_mavlink_decode_local_pos_ned(const gokay_mavlink_msg_t* msg, gokay_mav_local_pos_ned_t* out);
+int gokay_mavlink_decode_global_position_int(const gokay_mavlink_msg_t* msg, gokay_mav_global_pos_int_t* out);
 int gokay_mavlink_decode_attitude(const gokay_mavlink_msg_t* msg, gokay_mav_attitude_t* out);
 int gokay_mavlink_decode_vfr_hud(const gokay_mavlink_msg_t* msg, gokay_mav_vfr_hud_t* out);
 int gokay_mavlink_decode_rc_channels(const gokay_mavlink_msg_t* msg, gokay_mav_rc_channels_t* out);
@@ -446,6 +477,7 @@ int gokay_mavlink_decode_optical_flow_rad(const gokay_mavlink_msg_t* msg, gokay_
 int gokay_mavlink_decode_command_long(const gokay_mavlink_msg_t* msg, gokay_mav_command_long_t* out);
 int gokay_mavlink_decode_command_ack(const gokay_mavlink_msg_t* msg, gokay_mav_command_ack_t* out);
 int gokay_mavlink_decode_statustext(const gokay_mavlink_msg_t* msg, gokay_mav_statustext_t* out);
+int gokay_mavlink_decode_manual_control(const gokay_mavlink_msg_t* msg, gokay_mav_manual_control_t* out);
 
 #ifdef __cplusplus
 }

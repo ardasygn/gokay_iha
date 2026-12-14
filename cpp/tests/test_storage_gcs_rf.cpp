@@ -209,21 +209,25 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
     snap.pitch_rad = -0.04f;
     snap.yaw_rad = 1.25f;
     snap.altimeter_distance_cm = 1450U;
+    snap.relative_alt_mm = 14500;
+    snap.heading_cdeg = 9000U;
     snap.alt_m = 14.5f;
     snap.groundspeed_mps = 4.2f;
     snap.battery_mv = 24800U;
     snap.battery_remaining_pct = 91;
     snap.armed = true;
+    snap.custom_mode = GOKAY_COPTER_MODE_GUIDED;
     snap.phase = MissionPhase::CruiseToTarget;
     snap.module_mode = ModuleMode::Mode2;
 
-    EXPECT_EQ(gw.send_telemetry(snap), 7U);
+    EXPECT_EQ(gw.send_telemetry(snap), 8U);
 
     gokay_mavlink_parser_t parser;
     gokay_mavlink_parser_init(&parser);
     bool got_ack = false;
     bool got_hb = false;
     bool got_gps = false;
+    bool got_global_pos = false;
     bool got_att = false;
     bool got_dist = false;
     bool got_hud = false;
@@ -244,9 +248,22 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
                             got_ack = true;
                         }
                     } else if (msg.msgid == GOKAY_MAVLINK_MSG_ID_HEARTBEAT) {
-                        got_hb = true;
+                        gokay_mav_heartbeat_t hb{};
+                        ASSERT_EQ(gokay_mavlink_decode_heartbeat(&msg, &hb), 1);
+                        if ((hb.base_mode & GOKAY_MAV_MODE_FLAG_ARMED) != 0U &&
+                            hb.custom_mode == GOKAY_COPTER_MODE_GUIDED) {
+                            got_hb = true;
+                        }
                     } else if (msg.msgid == GOKAY_MAVLINK_MSG_ID_GPS_RAW_INT) {
                         got_gps = true;
+                    } else if (msg.msgid == GOKAY_MAVLINK_MSG_ID_GLOBAL_POSITION_INT) {
+                        gokay_mav_global_pos_int_t gp{};
+                        ASSERT_EQ(gokay_mavlink_decode_global_position_int(&msg, &gp), 1);
+                        if (gp.lat_1e7 == snap.lat_1e7 &&
+                            gp.relative_alt_mm == 14500 &&
+                            gp.hdg_cdeg == 9000U) {
+                            got_global_pos = true;
+                        }
                     } else if (msg.msgid == GOKAY_MAVLINK_MSG_ID_ATTITUDE) {
                         got_att = true;
                     } else if (msg.msgid == GOKAY_MAVLINK_MSG_ID_DISTANCE_SENSOR) {
@@ -269,8 +286,8 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
                 }
             }
         }
-        if (got_ack && got_hb && got_gps && got_att && got_dist && got_hud && got_sys &&
-            got_status_mode2) {
+        if (got_ack && got_hb && got_gps && got_global_pos && got_att && got_dist &&
+            got_hud && got_sys && got_status_mode2) {
             break;
         }
         usleep(2000);
@@ -282,6 +299,7 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
     EXPECT_TRUE(got_ack);
     EXPECT_TRUE(got_hb);
     EXPECT_TRUE(got_gps);
+    EXPECT_TRUE(got_global_pos);
     EXPECT_TRUE(got_att);
     EXPECT_TRUE(got_dist);
     EXPECT_TRUE(got_hud);

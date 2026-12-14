@@ -118,6 +118,8 @@ public:
     bool send_set_mode(uint32_t custom_mode);
     bool send_arm(bool arm_motors = true, bool force_magic = false);
     bool send_takeoff(float altitude_m);
+    bool send_land();
+    bool send_message_interval(uint32_t msg_id, float interval_us);
     bool send_velocity_body_ned(uint32_t time_boot_ms,
                                 float vx_mps,
                                 float vy_mps,
@@ -228,6 +230,7 @@ private:
 
     // Home reference for GPS NED projection
     bool has_home_ref_{false};
+    bool has_local_ned_{false};
     double home_lat_deg_{0.0};
     double home_lon_deg_{0.0};
     double home_alt_m_{0.0};
