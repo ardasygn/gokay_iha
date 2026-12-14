@@ -84,7 +84,7 @@ namespace aikamera.motorlar
             try
             {
                 // 1. Güvenlik Başlıklarını Ekle (Lisans / Token)
-                HttpClientSecurityHelper.AddSecurityHeaders(_httpClient, "12345");
+                // HttpClientSecurityHelper.AddSecurityHeaders(_httpClient, ""); // backend api şifreleme geliştirilecek
 
                 // 2. Çok parçalı form verisini hazırla (MultipartFormDataContent)
                 using var formData = new MultipartFormDataContent();

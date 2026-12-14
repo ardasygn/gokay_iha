@@ -1,0 +1,20 @@
+* *Uçuş Kontrol Kartı:* Pixhawk 6C (Dahili Yedekli IMU & Barometre)
+* *Görev Bilgisayarı:* Raspberry Pi 4 (4GB)
+* *GNSS / GPS & Pusula:* Holybro U-Blox ZED-F9P + Harici Pusula
+* *LiDAR:* Benewake TFmini-S / TF02-Pro
+* *Optik Akış Sensörü:* HereFlow / PMW3901
+* *Telemetri Modülü:* Holybro SiK Telemetry Radio V3 (433MHz / 915MHz)
+* *UART-USB Dönüştürücü:* FTDI FT232RL / CP2102
+* *Kamera:* Raspberry Pi Camera Module 3
+* *Video Verici (VTX):* Rush FPV Rush Tank Solo 1.6W (5.8GHz, MMCX)
+* *VTX Anteni:* Foxeer Lollipop 4 (MMCX Uçlu, RHCP)
+* *AV Bağlantı Kablosu:* 3.5 mm 4 Boğumlu (TRRS) Erkek Jack Kablo
+* *VTX Güç Regülatörü:* 12S Uyumlu (60V Giriş) 9V–12V 2A Step-Down BEC
+* *Güç Filtresi:* FPV LC Power Filter (12S Uyumlu)
+* *Motor / ESC / Pervane Seti:* Hobbywing X8 G2 (4 adet aktif, 2 adet yedek)
+* *Batarya Hücresi:* Aspilsan INR18650A28 3.7V 2800mAh (96 adet aktif [12S8P], 48 adet yedek)
+* *Batarya Yönetim Sistemi (BMS):* XR 6S 30A (2 adet)
+* *Güç Dağıtım Kartı (PDB):* Matek FCHUB-12S V2
+* *Voltaj Regülatörü (BEC):* Matek MikroBEC 5V/12V (1 adet aktif, 1 adet yedek)
+* *Uçuş Güvenliği & Yardımcı Elemanlar:* Safety Switch, Buzzer, Sigortalar (Ana & Yardımcı), Röleler, Direnç & Kondansatörler, Modül Bağlantı Konnektörü
+* *Yer İstasyonu Birimleri (Harici):* Radiomaster Boxer CC2500 Kumanda (+ İHA tarafı RC Alıcı), Skydroid 5.8G Çift Antenli OTG VRX Alıcı

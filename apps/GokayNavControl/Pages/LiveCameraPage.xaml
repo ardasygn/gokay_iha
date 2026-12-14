@@ -142,22 +142,42 @@
                 </VerticalStackLayout>
             </Border>
 
-            <!--  Üst orta: Yapay zeka tespiti  -->
-            <Border
+            <!--  Üst orta: Yapay zeka tespiti + Bağlantı koptu uyarısı  -->
+            <VerticalStackLayout
                 HorizontalOptions="Center"
-                Stroke="#FBBF24"
-                Style="{StaticResource HudBox}"
+                Spacing="6"
                 VerticalOptions="Start">
-                <HorizontalStackLayout Spacing="6">
-                    <Label FontSize="12" Text="🎯" VerticalOptions="Center" />
+                <Border
+                    IsVisible="{Binding IsLinkLost}"
+                    BackgroundColor="#DC991B1B"
+                    Stroke="#EF4444"
+                    StrokeShape="RoundRectangle 12"
+                    StrokeThickness="1.2"
+                    Padding="12,6"
+                    HorizontalOptions="Center">
                     <Label
                         FontAttributes="Bold"
                         FontSize="11"
-                        Text="{Binding AiDetectionText}"
-                        TextColor="#FBBF24"
-                        VerticalOptions="Center" />
-                </HorizontalStackLayout>
-            </Border>
+                        Text="{Binding LinkAlertText}"
+                        TextColor="#FEE2E2"
+                        HorizontalTextAlignment="Center" />
+                </Border>
+
+                <Border
+                    HorizontalOptions="Center"
+                    Stroke="#FBBF24"
+                    Style="{StaticResource HudBox}">
+                    <HorizontalStackLayout Spacing="6">
+                        <Label FontSize="12" Text="🎯" VerticalOptions="Center" />
+                        <Label
+                            FontAttributes="Bold"
+                            FontSize="11"
+                            Text="{Binding AiDetectionText}"
+                            TextColor="#FBBF24"
+                            VerticalOptions="Center" />
+                    </HorizontalStackLayout>
+                </Border>
+            </VerticalStackLayout>
 
             <!--  Alt orta: LiDAR  -->
             <Border
@@ -188,7 +208,7 @@
             VerticalOptions="Start">
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
 
-                <HorizontalStackLayout Spacing="12" VerticalOptions="Center">
+                <HorizontalStackLayout Spacing="10" VerticalOptions="Center">
                     <BoxView
                         CornerRadius="5"
                         HeightRequest="10"
@@ -201,6 +221,19 @@
                         Text="{Binding FlightMode}"
                         TextColor="#22D3EE"
                         VerticalOptions="Center" />
+                    <Border
+                        Padding="7,2"
+                        BackgroundColor="#141D2E"
+                        Stroke="{Binding ActiveModuleBadgeColor}"
+                        StrokeThickness="1"
+                        StrokeShape="RoundRectangle 8"
+                        VerticalOptions="Center">
+                        <Label
+                            FontAttributes="Bold"
+                            FontSize="10"
+                            Text="{Binding ActiveModuleDisplayText}"
+                            TextColor="{Binding ActiveModuleBadgeColor}" />
+                    </Border>
                     <Label
                         FontAttributes="Bold"
                         FontSize="12"
@@ -253,7 +286,7 @@
             <ScrollView>
                 <VerticalStackLayout Spacing="10">
 
-                    <Label Style="{StaticResource PanelTitle}" Text="📹  YAYIN ADRESİ" />
+                    <Label Style="{StaticResource PanelTitle}" Text="📹  YAYIN ADRESİ (HLS / RTSP→HLS)" />
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                         <Border
                             BackgroundColor="#0A101C"
@@ -266,9 +299,9 @@
                                 BackgroundColor="Transparent"
                                 FontSize="12"
                                 HeightRequest="38"
-                                Placeholder="HLS / HTTP yayın URL'si"
+                                Placeholder="HLS (.m3u8) veya RTSP URL'si"
                                 PlaceholderColor="#5B6B85"
-                                Text="http://127.0.0.1:8554/live/kamera"
+                                Text="http://127.0.0.1:8888/live/kamera/index.m3u8"
                                 TextColor="#E6EDF7" />
                         </Border>
                         <Button
@@ -291,7 +324,7 @@
                     <Grid
                         ColumnDefinitions="*,*"
                         ColumnSpacing="8"
-                        RowDefinitions="Auto,Auto,Auto,Auto"
+                        RowDefinitions="Auto,Auto,Auto,Auto,Auto"
                         RowSpacing="8">
 
                         <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource Tile}">
@@ -370,7 +403,7 @@
                                     TextColor="#34D399" />
                                 <Label
                                     FontSize="10"
-                                    Text="{Binding BatteryVoltage, StringFormat='{0} V'}"
+                                    Text="{Binding BatteryVoltage, StringFormat='{0:F1} V'}"
                                     TextColor="#7D8BA3" />
                             </VerticalStackLayout>
                         </Border>
@@ -383,6 +416,32 @@
                                     FontSize="14"
                                     Text="{Binding Satellites, StringFormat='{0} adet'}"
                                     TextColor="#22D3EE" />
+                                <Label
+                                    FontSize="10"
+                                    Text="{Binding GpsStatus}"
+                                    TextColor="#7D8BA3" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="4" Grid.Column="0" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="AKTİF MODÜL" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="13"
+                                    Text="{Binding ActiveModuleDisplayText}"
+                                    TextColor="{Binding ActiveModuleBadgeColor}" />
+                            </VerticalStackLayout>
+                        </Border>
+
+                        <Border Grid.Row="4" Grid.Column="1" Style="{StaticResource Tile}">
+                            <VerticalStackLayout Spacing="2">
+                                <Label Style="{StaticResource HudCaption}" Text="GÖREV FAZI" />
+                                <Label
+                                    FontAttributes="Bold"
+                                    FontSize="13"
+                                    Text="{Binding MissionPhase}"
+                                    TextColor="#E6EDF7" />
                             </VerticalStackLayout>
                         </Border>
                     </Grid>

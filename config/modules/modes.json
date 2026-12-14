@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "default_provider": "sim_file",
+  "hw_nfc_status": "UNCONFIGURED_SAFE_NONE",
+  "hw_nfc_note": "PARCA.docx BOM defines only MODUL BAGLANTI KONNEKTORU; physical NFC chip/bus/pinout not yet verified.",
+  "debounce_reads": 3,
+  "poll_interval_ms": 500,
+  "stale_timeout_ms": 2000,
+  "modes": {
+    "none": {
+      "mode_enum": 0,
+      "profile_id": 0,
+      "profile_name": "SAFE_IDLE",
+      "actuator_mask": 0
+    },
+    "mode1": {
+      "mode_enum": 1,
+      "profile_id": 1,
+      "profile_name": "GAS_DETECTION",
+      "actuator_mask": 1
+    },
+    "mode2": {
+      "mode_enum": 2,
+      "profile_id": 2,
+      "profile_name": "AGRICULTURAL_SPRAY",
+      "actuator_mask": 2
+    },
+    "mode3": {
+      "mode_enum": 3,
+      "profile_id": 3,
+      "profile_name": "TERRAIN_SEEDING",
+      "actuator_mask": 8
+    }
+  }
+}

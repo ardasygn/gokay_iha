@@ -1,104 +1,88 @@
-# GÖKAY İHA — Görev Otonomisi, Modüler Mimari ve Bağımsız Güvenlik Amiri
+# GÖKAY İHA — Görev Otonomisi, Modüler Faydalı Yük ve Çok Katmanlı Güvenlik Mimarisi
 
-## 1. Windows CP1254 Uyumluluğu ve Kod Modülerleştirme
-
-### 1.1 Varsayılan Windows Terminali (CP1254) Koruması
-- [core/terminal.py](../core/terminal.py) içindeki `ensure_utf8_stdio()`, gerçek konsol akışlarını (`io.TextIOWrapper`) güvenli biçimde `UTF-8 + errors="replace"` moduna geçirir (testlerdeki `io.StringIO` yakalamalarına dokunmaz).
-- Çalışma zamanı günlüklerinde CP1254 dışındaki karakterler (`Δ` -> `dt=` / `fark=`) kaldırılmıştır (`main.py`, `control/watchdog.py`, `control/fault_monitor.py`).
-
-### 1.2 `drivers/aikamera_bridge.py` Ayrıştırması (1.692 Satır -> 162 Satır + 5 Paket)
-`drivers/aikamera_bridge.py` bakım yükünü düşürmek için tek sorumluluklu 5 modüle ayrılmış, tüm eski sınıflar ve sabitler geriye dönük uyumluluk amacıyla `drivers.aikamera_bridge` üzerinden de korunmuştur:
-
-| Modül | Sorumluluk | Öne Çıkan Sınıflar |
-|---|---|---|
-| [vision/yolo_engine.py](../vision/yolo_engine.py) | YOLOv8 ONNX araç/plaka çıkarımı, mesafe kestirimi, bulut Gemini analiz ve güvenlik başlıkları | `AiKameraVisionEngine` (`YoloVisionEngine`), `AiKameraSecurityAndCloud`, `DetectedVehicleTrack` |
-| [video/rtsp_publisher.py](../video/rtsp_publisher.py) | MediaMTX H.264 RTSP akışı (USB/CSI kamera veya Gazebo 3B FPV yedekleme) | `MediaMtxRtspPublisher` |
-| [mavlink/gcs_gateway.py](../mavlink/gcs_gateway.py) | UDP 14550 AIKamera GCS / VDS çift yönlü MAVLink telemetri ve manuel kontrol köprüsü | `AiKameraMavlinkUdpBridge` (`GcsMavlinkGateway`) |
-| [rf/spectrum_telemetry.py](../rf/spectrum_telemetry.py) | UDP 14555 4-bant RF spektrum (2.4G/5.8G/GNSS L1/LoRa) & jammer telemetrisi | `AiKameraRfSpectrumBridge` (`RfSpectrumTelemetry`) |
-| [simulation/camera_renderer.py](../simulation/camera_renderer.py) | 3B NED-piksel perspektif FPV projeksiyonu ve AI/HUD OSD çizimi | `GazeboCameraRenderer`, `SimGroundVehicle` |
+Bu doküman; Gökay İHA'nın (**4 aktif + 2 yedek Hobbywing X8 G2 Quadcopter**, **Raspberry Pi 4 4 GB**, **Pixhawk 6C**) native C11/C++20 görev otonomisi zincirini, `IModuleProfile` tabanlı modüler faydalı yük yönetimini, `ModuleIdentityManager` NFC/etiket debounce ve `ARMED` kilidini, `SafetySupervisor` fiziksel uçuş zarfını ve bağımsız Saf C11 `gokay_safetyd` güvenlik katmanlarını belgeler.
 
 ---
 
-## 2. Görev Otonomisi ve 7 Katmanlı Güvence Mimarisi
+## 1. Çok Katmanlı Güvenlik ve Otonomi Zinciri (`Core 3` + `Core 1–2` + `Core 0`)
 
-### 2.1 Tek ve Açık Görev Durum Makinesi (`control/mission_fsm.py`)
-Tüm fazlar `MISSION_FSM_TABLE` üzerinde açık giriş koşulu, çıkış koşulu, zaman aşımı ve hata davranışıyla tanımlanmıştır:
+### 1.1 Deterministik Görev Durum Makinesi (`MissionStateMachine`)
+Tanımlar [mission_fsm.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/mission_fsm.hpp) ve [mission_fsm.cpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/src/control/mission_fsm.cpp) içindedir. Eski tek amaçlı bırakma mantığı kaldırılmıştır; `MissionPhase::ReleasePayload` enum değeri `fsm_phase_name()` üzerinden **`PAYLOAD_EXECUTE`** olarak raporlanır ve `ModuleProfileManager` kurallarıyla çalışır:
 
-| Faz | Giriş Koşulu | Çıkış Koşulu | Zaman Aşımı | Aşım / Hata Davranışı |
-|---|---|---|---|---|
-| `IDLE` | Sistem başlatıldı | ARM veya gaz/irtifa kalkışı -> `TAKEOFF` | Yok | `EMERGENCY_HOLD` |
-| `TAKEOFF` | ARM=True | `centroid_altitude_agl_m >= 2.0 m` -> `CRUISE_TO_TARGET` | `25.0 s` | `EMERGENCY_HOLD` |
-| `CRUISE_TO_TARGET` | Kalkış tamamlandı | Hedef adayı (`alt<=8 m`, `conf>=0.65`) -> `TARGET_VERIFY`; rota sonu -> `RETURN_TO_HOME` | `120.0 s` | `RTL` |
-| `TARGET_VERIFY` | İlk hedef adayı görüldü | 3 ardışık tutarlı kare (`TargetVerifier`) -> `DESCEND_AND_ALIGN` | `2.5 s` | `CRUISE_TO_TARGET` |
-| `DESCEND_AND_ALIGN` | Hedef doğrulandı | `alt<=0.50 m` & yatay hata `<=0.27 m` -> `RELEASE_IKA` | `20.0 s` | `CRUISE_TO_TARGET` / `RTL` |
-| `RELEASE_IKA` | Düşük irtifada hizalı (`release_lockout=False`) | 5 ölçülebilir kriter tamam -> `RETURN_TO_HOME`; ayrılma yok -> `RTL` + kilit | `4.0 s` (ayrılma `0.6 s`) | `RTL` (+ kalıcı kilit) |
-| `RETURN_TO_HOME` | Yük bırakıldı / rota bitti | HOME üzeri + `alt<=1.2 m` -> `PRECISION_LANDING`; `alt<=0.25 m` -> `COMPLETED` | `90.0 s` | `RTL` / `EMERGENCY_HOLD` |
-| `RTL` | Batarya düşük / MAVLink uzun kesinti / yük kilidi | HOME üzeri teker koyma (`alt<=0.25 m`) -> `COMPLETED` | `90.0 s` | `EMERGENCY_HOLD` |
-| `PRECISION_LANDING` | HOME üzeri son alçalma | `alt<=0.25 m` ve `|vz|<=0.20 m/s` -> `COMPLETED` | `30.0 s` | `EMERGENCY_HOLD` |
-| `EMERGENCY_HOLD` | Watchdog / kritik GPS-LiDAR arızası | Arıza kalkarsa kontrollü kurtarma | Yok | `EMERGENCY_HOLD` |
-| `COMPLETED` | Güvenli teker koyma doğrulandı | Terminal durum | Yok | — |
+| Faz (`MissionPhase`) | Giriş Koşulu | Çıkış Koşulu | Zaman Aşımı (`rule_for`) | Aşım / Hata Davranışı |
+| :--- | :--- | :--- | :---: | :--- |
+| `Idle` | Sistem başlatıldı | `(is_armed && throttle > %25) \|\| alt >= 0.40 m` -> `Takeoff` | Yok | `EmergencyHold` |
+| `Takeoff` | `Idle` çıkışı | `alt >= 2.0 m` (`takeoff_min_alt_m`) -> `CruiseToTarget` | `25.0 s` | `EmergencyHold` |
+| `CruiseToTarget` | Kalkış tamamlandı | Hedef (`conf >= 0.65`, `alt <= 8.0 m`) -> `TargetVerify` / `DescendAndAlign`; rota sonu -> `ReturnToHome` | `120.0 s` | `Rtl` |
+| `TargetVerify` | İlk hedef adayı görüldü | `target_verified \|\| target_locked_3f != 0` -> `DescendAndAlign` | `2.5 s` | `CruiseToTarget` |
+| `DescendAndAlign` | Hedef doğrulandı | `alt <= min(15.0 m, prof.max_alt_m())` & yatay hata `<= 0.35 m` -> `PAYLOAD_EXECUTE` | `20.0 s` | `Rtl` / `CruiseToTarget` |
+| `ReleasePayload` (`PAYLOAD_EXECUTE`) | Zarf içi hizalı (`!execution_lockout_`) | `all_passed` (`profile_allowed && actuation_commanded && execution_confirmed`) -> `ReturnToHome` | `4.0 s` (onay `1.5 s`) | `Rtl` (`execution_lockout_ = true`) |
+| `ReturnToHome` | Görev tamam / rota bitti | HOME (`<= 2.0 m`) + `alt <= 1.2 m` -> `PrecisionLanding` (veya `alt <= 0.25 m` -> `Completed`) | `90.0 s` | `Rtl` / `EmergencyHold` |
+| `Rtl` | Batarya / MAVLink kaybı / lockout | HOME üzerinde `PrecisionLanding` veya `Completed` | `90.0 s` | `EmergencyHold` |
+| `PrecisionLanding` | HOME üzeri son alçalma | `alt <= 0.25 m` ve `|vz| <= 0.20 m/s` -> `Completed` | `30.0 s` | `EmergencyHold` |
+| `EmergencyHold` | Watchdog / kritik sensör hatası | Kontrollü duruş | Yok | `EmergencyHold` |
+| `Completed` | Güvenli teker koyma doğrulandı | Terminal durum | Yok | — |
 
-### 2.2 Ölçülebilir Yük Bırakma Kriterleri ve Tek-Denemelik Kilit
-"Yük bırakıldı" kabulü `evaluate_payload_release_criteria()` ile şu **5 fiziksel şarta** bağlanmıştır:
-1. `centroid_altitude_agl_m <= 0.35 m`
-2. Toplam gövde eğimi `hypot(roll, pitch) <= 8.0°`
-3. Dikey hız `|vz| <= 0.20 m/s`
-4. Servo geri bildirimi (`servo_readback_pwm`) açık (`1900 PWM`, `>= 1800`)
-5. Yük ayrılma doğrulaması (`PixhawkBridge.payload_separated == True`)
-
-Kepçe açıldığı halde `600 ms` içinde yük ayrılmazsa (veya servo sıkışırsa), `PAYLOAD_RELEASE_ABORTED_LOCKOUT` fırlatılır, `release_lockout = True` kilitlenir, kepçe tekrar `1100 PWM`'e çekilir ve `MissionPhase.RTL` zorlanır. İkinci bırakma denemesine izin verilmez (`RELEASE_SECOND_ATTEMPT_DENIED` / `SUPERVISOR_RELEASE_LOCKED_OUT`).
-
-### 2.3 Sensör Sağlık Puanlama ve Kontrollü Degradasyon (`control/sensor_health.py`)
-`SensorHealthEvaluator` her pakette GPS, LiDAR, Radar ve Kamera için `[0.0, 1.0]` güven skoru üretir:
-- `NOMINAL`: Tüm sensörler sağlıklı.
-- `DEGRADED_VISION_ONLY`: GPS fix kaybında kamera hedefi doğrulanmış, `alt <= 8.0 m` ve radar güvenilir (`>= 0.70`) ise yatay hız `<= 0.8 m/s` sınırıyla kontrollü görsel hizalama devam eder (`GPS_DEGRADED_VISION_FALLBACK`); hedef kaybolursa anında `EMERGENCY_HOLD` devreye girer.
-- `DEGRADED_CAUTIOUS`: Kısmi LiDAR (`5..49` nokta) veya zayıf GPS (`HDOP/Fix`) durumunda yatay hız `<= 1.2 m/s` tavanına düşürülür.
-- `RTL_REQUIRED`: İrtifada radar güveni kritik düşerse zorunlu eve dönüş tetiklenir.
-- `EMERGENCY_HOLD`: Yedeksiz GPS kaybı/spoofing veya LiDAR körleşmesinde anında duruş uygulanır.
-
-### 2.4 Bağımsız En Yüksek Öncelikli Güvenlik Amiri (`control/safety_supervisor.py`)
-`SafetySupervisor`, `CommandArbiter` çıkışında **algoritmalardan ve 100 öncelikli pilot kumandasından bağımsız** son güvenlik bariyeri olarak çalışır:
-- `SafetyInterlock` -> `SystemFaultMonitor` -> `ControlWatchdog` (200 ms) zinciri
-- **MAVLink Kesinti Eskalasyonu:** Bağlantı kesildiğinde hızlar sıfırlanır ve kepçe kilitlenir; kesinti `>= 1500 ms` sürerse `MAVLINK_LOSS_RTL_TRIGGERED` ile görev `RTL` fazına kilitlenir.
-- **Fiziksel Uçuş Zarfı:** Geofence yarıçapı (`120.0 m`, dışarı yönlü hız kesilir), irtifa tavanı (`45.0 m` AGL), aşırı eğim (`> 35°` yatay hız sıfırlama), hız sınırı (`6.0 m/s`, degradasyonda `1.2 m/s`, tırmanış `2.5 m/s`, alçalma `1.5 m/s`) ve yaw hız sınırı (`±60°/sn`).
-
-### 2.5 Çok Kareli Hedef Doğrulaması (`vision/target_verifier.py`)
-Tek kareye görev bağlanmasını önler: piksel sonluluk/sınır kontrolü (`GECERSIZ_PIKSEL`), güven eşiği (`>= 0.65`, `DUSUK_GUVEN_SKORU`), seyir irtifası kapısı (`<= 8.0 m`, `YUKSEK_SEYIR_IRTIFASI`), **3 ardışık tutarlı kare** (`TARGET_VERIFIED`), mekansal sıçrama reddi (`> 1.2 m`, `MEKAN_TUTARSIZLIGI`) ve kayıp anında `400 ms` sıfır-alçalma beklemesi + güvenli kurtarma (`CAMERA_TARGET_LOST_FALLBACK`).
-
-### 2.6 Çok Süreçli ZeroMQ Mimarisi ve "Neden ROS 2 Yerine ZeroMQ?"
-
-```mermaid
-flowchart LR
-    VP["vision_proc\n(Kamera + YOLO + TargetVerifier)"] -- "ZMQ_CONFLATE=1" --> FC["flight_core_proc\n(LatestStore + Sync + TF + Supervisor)"]
-    MP["mavlink_proc\n(Tek Pixhawk Yazicisi + 200ms Oz-Failsafe)"] -- "ZMQ_CONFLATE=1" --> FC
-    FC -- "FINAL_PIXHAWK_CMD (Kayipsiz HWM)" --> MP
-    FC -- "Heartbeat" --> WD["watchdog_proc\n(200ms Izleyici)"]
-    WD -- "EMERGENCY_OVERRIDE (Kayipsiz HWM)" --> MP
-    FC -. "SAFETY_EVENTS / AUDIT (Kayipsiz)" .-> GL["gcs_logger_proc\n(SQLite + UDP 14550/14555)"]
-    MP -. "SAFETY_EVENTS (Kayipsiz)" .-> GL
-```
-
-- **Neden ROS 2 yerine ZeroMQ?** Windows ve Raspberry Pi 4 arasında aynı `pyzmq` + `msgpack` (`schema_v=1`) sözleşmesiyle sıfır DDS derleme/discovery yüküyle çalışır; `ZMQ_CONFLATE=1` ile sensör kuyruğu şişmeden en taze veriyi alırken kritik güvenlik olaylarını kayıpsız taşır (`30.00 Hz`, P95 jitter `0.130 ms`, E2E ort `25.046 ms`, 5 süreç toplam `%2.89` CPU / `339.1 MB` RAM — Aşama 4 Masaüstü ölçümü; RPi 4 `TODO(takım): RPi üzerinde çalıştır`).
+> **Tek-Deneme / Kilit Garantisi:** `execution_confirmed_` veya `execution_lockout_` set edildiğinde `MissionStateMachine::transition_to(ReleasePayload)` otomatik olarak `MissionPhase::Rtl` yönlendirmesi yapar; ikinci kez `PAYLOAD_EXECUTE` fazına girilemez.
 
 ---
 
-## 3. Görev Seviyesi Testler ve "Bu Karar Neden Verildi?" Denetim Aracı
+### 1.2 Modüler Faydalı Yük Profilleri ve NFC Debounce / `ARMED` Kilidi (`0x0A`)
+Tanımlar [module_interface.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/module_interface.hpp), [module_profiles.cpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/src/control/module_profiles.cpp), [module_identity_provider.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/module_identity_provider.hpp), [module_manager.cpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/src/control/module_manager.cpp) ve [nfc_scanner.cpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/src/sensors/nfc_scanner.cpp) içindedir:
 
-### 3.1 Kritik Arıza & Görev Otonomisi Testleri ([test_mission_autonomy.py](../tests/test_mission_autonomy.py))
-- `test_01_nominal_fsm_lifecycle_and_measurable_release_criteria`
-- `test_02_gps_loss_with_verified_camera_target_degradation`
-- `test_03_lidar_blinding_and_degradation_under_pilot_override`
-- `test_04_low_battery_blocks_release_and_forces_rtl`
-- `test_05_mavlink_disconnect_safe_hold_and_rtl_escalation`
-- `test_06_payload_not_separated_lockout_forbids_second_attempt`
-- `test_07_safety_supervisor_envelope_geofence_speed_and_tilt`
-- `test_08_aikamera_split_modules_and_cp1254_subprocess`
-- `test_09_flight_decision_explainability_cli_and_replay`
+| `ModuleMode` | `profile_id` | Sınıf | `PayloadActuatorMask` | Zarf (`min–max alt / max tilt / max |vz|`) |
+| :--- | :---: | :--- | :--- | :--- |
+| `ModuleMode::None` | `0` | `SafeIdleProfile` | `kActuatorNone` (`0`) | Tüm aktivasyon talepleri `%100` reddedilir (`SAFE_IDLE_LOCKED`) |
+| `ModuleMode::Mode1` | `1` | `GasDetectionProfile` | `kGasPump` (`1 << 0`) | `0.50–30.0 m` / `<= 20.0°` / `<= 1.50 m/s` |
+| `ModuleMode::Mode2` | `2` | `AgriculturalSprayProfile` | `kSprayPumpMosfet` (`1 << 1`) | `1.00–10.0 m` / `<= 15.0°` / `<= 1.00 m/s` |
+| `ModuleMode::Mode3` | `3` | `SeedingPayloadProfile` | `kSeederRelease` (`1 << 3`) | `0.50–15.0 m` / `<= 12.0°` / `<= 0.80 m/s` |
+| `ModuleMode::Mode3` (Genişletilebilir) | `4+` | `CorrosionPayloadProfile` / `UtilityPayloadProfile` | `kCorrosionTool` (`1 << 2`) / `custom_actuator_bit()` | `0.20–20.0 m` / `<= 10.0°` / `<= 0.50 m/s` *(YG Korozyon BOM-boş / UNVERIFIED)* |
 
-### 3.2 Tek Komutlu Karar Açıklama & Replay Doğrulama (`scripts/explain_flight_decisions.py`)
-`SafetySupervisor` her önemli karar ve faz değişiminde SQLite `decision_audit` tablosuna kayıt düşer. Uçuş sonunda tek komutla nedensel rapor ve tam yeniden oynatma (`BlackBoxSqlLogger.replay()`) doğrulaması alınabilir:
+- **NFC / Kimlik Debounce & Fail-Closed Sağlayıcı:** `ModuleIdentityManager`, [modes.json](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/modules/modes.json) ayarıyla (`debounce_reads = 3`, `poll_interval_ms = 500`, `stale_timeout_ms = 2000`) ardışık 3 tutarlı okuma görmeden mod değiştirmez ve sonucu `0x0A SHM_MODULE_IDENTITY` (`/dev/shm/gokay_module_id`) kanalına yazar. Fiziksel NFC okuyucu çip/bus/pinout BOM'da tanımlı olmadığından `UnconfiguredHwNfcProvider` fail-closed `UNCONFIGURED_SAFE_NONE` (`ModuleMode::None`) döner; yapılandırma/test için `SimFileModuleIdentityProvider` kullanılır.
+- **`ARMED` Mod Kilidi:** `is_armed == true` iken gelen her mod değiştirme girişimi `ModuleProfileManager::select_mode()` / `select_profile()` tarafından `ModeChangeResult::RejectedArmed` ile reddedilir (`armed_lock_rejected = 1`, `rejected_armed_switches` sayacı artar) ve `gokay_safetyd` tarafında `GOKAY_FAULT_MODE_SWITCH_ARMED` tetiklenir.
 
+---
+
+### 1.3 Algoritma Hakemi, Konsensüs Filtresi ve Uçuş Algoritmaları (`Core 3`)
+- **`DensityConsensusFilter` ([density_filter.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/density_filter.hpp)):** Her kaynak için `100 ms` kayan histogram penceresi (`kRingCapacity = 64`, sıfır hot-path heap tahsisi) ile anlık gürültü sıçramalarını bastırır ve aktüatör taleplerinde çoğunluk oylaması uygular.
+- **`CommandArbiter` ([arbiter.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/arbiter.hpp)):** Aktif kaynakları `base_score * dynamic_multiplier` ağırlığıyla birleştirir ve aktif tüm kaynakların en sıkı (minimum) `braking_damping_factor` değerini uygular:
+  - `AutonomousNavigator` ([autonomous_nav.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/autonomous_nav.hpp)): `base_score = 50.0` (Lawnmower ve Spiral poligon tarama, HOME kilitleme, RTL bacağı).
+  - `PrecisionLandingController` ([precision_landing.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/precision_landing.hpp)): `base_score = 90.0` (PD hizalama + alçak geçiren türev sönümleme + anti-windup rüzgar integratörü).
+  - `CollisionAvoidanceController` ([collision_avoidance.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/collision_avoidance.hpp)): `base_score = 80.0 -> 100.0` (`1.0 m` sert duruş, `4.0 m` ikaz, kilitli yanal kaçış yönü, `0.50 m` yer baskısı).
+  - `PilotOverrideController` ([pilot_override.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/pilot_override.hpp)): `base_score = 100.0` (Boxer CC2500 RC PWM / YKİ çubuk girdisi, `%5` deadzone, `500 ms` timeout).
+
+---
+
+### 1.4 Sensör Sağlığı, Arıza İzleyici ve Bağımsız `SafetySupervisor`
+- **`SensorHealthEvaluator` ([sensor_health.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/sensor_health.hpp)):** `Nominal`, `DegradedVisionOnly`, `DegradedCautious`, `RtlRequired`, `EmergencyHold` durumlarını üretir. BOM'da zorunlu 360° LiDAR, 24 GHz radar ve FLIR Lepton bulunmadığı için `lidar_installed = false` varsayılandır (eksik opsiyonel LiDAR sahte `LIDAR_BLINDED` üretmez).
+- **`SystemFaultMonitor` ([fault_monitor.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/fault_monitor.hpp)):** GPS fix kaybı / spoofing (`> 8.0 m` sıçrama veya `> 25.0 m/s`), `12S8P` Aspilsan + `Matek FCHUB-12S V2` PDB sınırları (`43.2 V` uyarı, `41.4 V` kritik, `165.0 A` tavan, `80.0 °C` PDB sıcaklığı ve `XR 6S 30A` BMS `bms_30a_overcurrent_risk` uyarısı) izlenir.
+- **`SafetySupervisor` ([safety_supervisor.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/safety_supervisor.hpp)):** `PilotOverrideController` dahil **tüm kaynakların üzerinde** son bariyerdir:
+  - Geofence yarıçapı `120.0 m`, irtifa tavanı `45.0 m` AGL, maksimum eğim `35.0°`.
+  - Hız sınırları: `6.0 m/s` yatay (`1.2 m/s` degrade), `2.5 m/s` tırmanış, `1.5 m/s` alçalma, `±60.0°/s` yaw.
+  - MAVLink kesintisi `>= 1500 ms` sürerse `MissionPhase::Rtl` kilitlenir (`kMavlinkLossRtl`).
+  - `0x02 SHM_SAFETY_STATUS` watchdog hatasında hızlar sıfırlanır ve faydalı yük kilidi kapatılır.
+  - Her karar `DecisionAuditRecord` olarak `BlackboxSqliteLogger` (`decision_audit` tablosu) üzerinden diske yazılır.
+
+---
+
+### 1.5 Görüntü Doğrulama (`Core 1–2`) & Bağımsız C11 Daemon (`Core 3`)
+- **Non-Blocking Vision (`Core 1–2`):** `gokay_camd` (`libcamerasrc af-mode=manual lens-position=0.0 -> tee -> leaky=downstream`) üzerinden `/run/gokay/cam_shm.sock` (`0x0B`) ile beslenen `VisionPipelineRunner` (`NcnnYoloEngine` + `KalmanIouTracker` + `TargetVerifier`), piksel sınır/güven (`min_confidence = 0.45`), engagement irtifa kapısı (`<= 20.0 m`), **3 ardışık kare kilidi** (`min_consecutive_frames = 3`), `1.2 m` mekansal sıçrama reddi ve `max_coast_frames = 2` süzülme kontrolünden geçirerek `0x09 SHM_VISION_TARGET` (`Wait-Free Triple Buffer`) üzerinden Core 3'e yayınlar. Core 3 asla görüntü işçisini beklemez.
+- **Bağımsız Saf C11 `gokay_safetyd` (`Core 3`, `SCHED_FIFO 80`, `200 Hz`):** Ayrıntıları [SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md) belgesinde tanımlanan sıfır-heap C11 süreci; `flight_core` durursa (`> 200 ms`) röleyi `LOW` yapar ve `0x04` ile `LOITER` basar (**Durum A**), `pixhawk_mavlink` durursa (`0x0C > 200 ms`) röle `LOW` + `SIGKILL` + `ESRCH` doğrulaması sonrası `/dev/ttyAMA0` portunu devralır (**Durum B**).
+
+---
+
+## 2. Doğrulama Test Paketleri ve Karar Denetimi
+
+### 2.1 Native C11 / C++20 CTest Doğrulaması (`cpp/tests/`)
+- `test_module_interface` & `test_nfc_modes`: `IModuleProfile` zarfları, `SafeIdleProfile` kilidi, `ModeChangeResult::RejectedArmed`, 3-okumalı debounce, `0x0A` SHM yayını.
+- `test_flight_core` & `test_autonomy_algorithms`: `DensityConsensusFilter`, `CommandArbiter`, `MissionStateMachine` (`PAYLOAD_EXECUTE` tek-deneme lockout), `SafetySupervisor` (120 m geofence, 45 m tavan, 35° eğim, 1500 ms MAVLink loss -> RTL), `AutonomousNavigator`, `CollisionAvoidanceController`, `PrecisionLandingController`, `PilotOverrideController`.
+- `test_safety_daemon` & `test_fault_injection`: `200 Hz` watchdog `<= 200 ms` müdahale, Durum A override, Durum B `SIGKILL+ESRCH` UART devralma, `10` tiklik kurtarma eşiği (`50 ms`).
+- `test_vision_tracker_ncnn` & `test_camera_aruco`: `TargetVerifier` 3-kare kilidi & `1.2 m` sıçrama reddi, Kalman+IoU takipçi, `leaky=downstream` tee yalıtımı.
+- `test_sitl_hil`: Uçtan uca ArduPilot SITL/HIL hata enjeksiyonu ve zaman senkronizasyonu.
+
+### 2.2 PC-Only Python Simülasyon & Karar Açıklama (`tests/` & `scripts/`)
 ```bash
-python main.py --sim-duration-sec 5
+python -B -m unittest discover -s tests -v    # 52/52 OK (PC simülasyon & regresyon)
+python runtime/main.py --sim-duration-sec 5
 python scripts/explain_flight_decisions.py --db storage/logs/gokay_demo_run.db --replay-verify
 ```

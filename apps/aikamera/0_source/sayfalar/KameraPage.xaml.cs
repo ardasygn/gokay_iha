@@ -42,6 +42,7 @@ namespace aikamera
         private readonly object _captureLock = new object();
         private volatile bool _isRendering = false;
         private volatile bool _isPaused = false;
+        private volatile bool _suppressProfileEvent = false;
 
         private byte[]? _frameBuffer;
         private WriteableBitmap? _writeableBitmap;
@@ -55,6 +56,60 @@ namespace aikamera
 
             InitializeComponent();
             secenekler.Visibility = Visibility.Hidden;
+
+            InitializeConnectionProfileSelector();
+            ConnectionProfileManager.ActiveProfileChanged += OnActiveProfileChanged;
+        }
+
+        private void InitializeConnectionProfileSelector()
+        {
+            _suppressProfileEvent = true;
+            try
+            {
+                if (CmbConnectionProfile != null)
+                {
+                    CmbConnectionProfile.ItemsSource = ConnectionProfileManager.Profiles;
+                    var active = ConnectionProfileManager.ActiveProfile;
+                    CmbConnectionProfile.SelectedItem = active;
+                    TxtKameraAdi.Text = active.VideoUrl;
+                }
+            }
+            finally
+            {
+                _suppressProfileEvent = false;
+            }
+        }
+
+        private void OnActiveProfileChanged(ConnectionProfile profile)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _suppressProfileEvent = true;
+                try
+                {
+                    if (CmbConnectionProfile != null)
+                    {
+                        CmbConnectionProfile.SelectedItem = profile;
+                    }
+                    if (!durum)
+                    {
+                        TxtKameraAdi.Text = profile.VideoUrl;
+                    }
+                }
+                finally
+                {
+                    _suppressProfileEvent = false;
+                }
+            });
+        }
+
+        private void CmbConnectionProfile_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            if (_suppressProfileEvent) return;
+            if (CmbConnectionProfile?.SelectedItem is ConnectionProfile selected)
+            {
+                ConnectionProfileManager.SelectProfile(selected.Kind);
+            }
         }
 
         private void BtnGeriDon_Click(object sender, RoutedEventArgs e)
@@ -590,6 +645,7 @@ namespace aikamera
 
         protected override void OnClosed(EventArgs e)
         {
+            ConnectionProfileManager.ActiveProfileChanged -= OnActiveProfileChanged;
             durum = false;
             KamerayiKapat();
             base.OnClosed(e);

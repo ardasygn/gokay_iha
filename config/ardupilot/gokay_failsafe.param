@@ -1,0 +1,55 @@
+# GOKAY IHA - Pixhawk 6C (ArduCopter) Hardware Failsafe & Frame Parameters
+# Platform: 4 active + 2 spare Hobbywing X8 G2 Quadcopter X (28 kg MTOW)
+# Power: 12S8P Aspilsan INR18650A28 (44.4 V / 22400 mAh), Matek FCHUB-12S V2 PDB
+# RC: Radiomaster Boxer CC2500 + UAV RC Receiver
+# Companion: Raspberry Pi 4 via TELEM2 (/dev/ttyAMA0 @ 921600)
+# Modular Payload: PAYLOAD_ACTUATOR_SAFE default on AUX/SERVO9
+# CRITICAL WARNING: 2x XR 6S 30A BMS continuous 30A limit is far below 28 kg
+# Quadcopter hover/climb current (~70-140+ A) -> charge/balance only or bypass!
+
+# 1. Quadcopter X Frame (4 Active + 2 Spare BOM — sema2.png)
+FRAME_CLASS,1
+FRAME_TYPE,1
+
+# 2. Companion Computer TELEM2 MAVLink2 Serial Link (921600 baud)
+SERIAL2_PROTOCOL,2
+SERIAL2_BAUD,921
+
+# 3. RC & GCS Failsafe (Radiomaster Boxer CC2500 + Telemetry / Companion)
+FS_THR_ENABLE,1
+FS_THR_VALUE,975
+FS_GCS_ENABLE,2
+FS_GCS_TIMEOUT,5
+FS_OPTIONS,0
+
+# 4. GUIDED Velocity Command Timeout
+GUID_TIMEOUT,2.0
+GUID_OPTIONS,0
+
+# 5. 12S8P Aspilsan INR18650A28 (22400 mAh / 44.4 V nominal) + Matek FCHUB-12S V2
+BATT_MONITOR,4
+BATT_CAPACITY,22400
+BATT_LOW_VOLT,43.2
+BATT_CRT_VOLT,41.4
+BATT_LOW_MAH,4480
+BATT_CRT_MAH,2240
+BATT_LOW_TIMER,5
+BATT_FS_LOW_ACT,2
+BATT_FS_CRT_ACT,1
+
+# 6. Physical Geofence (120 m Radius, 45 m AGL Max)
+FENCE_ENABLE,1
+FENCE_TYPE,3
+FENCE_ACTION,1
+FENCE_ALT_MAX,45.0
+FENCE_RADIUS,120.0
+FENCE_MARGIN,3.0
+
+# 7. Modular Payload Actuator Safe Default (PAYLOAD_ACTUATOR_SAFE on SERVO9)
+SERVO9_FUNCTION,0
+SERVO9_MIN,1100
+SERVO9_MAX,1900
+SERVO9_TRIM,1100
+
+# 8. Referee / Pilot Emergency Motor Kill Switch (verify channel mapping on bench)
+RC8_OPTION,31

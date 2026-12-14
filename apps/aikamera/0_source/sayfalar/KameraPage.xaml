@@ -309,13 +309,29 @@
                                 FontSize="12"
                                 FontWeight="SemiBold"
                                 Foreground="{StaticResource TextSecondary}"
-                                Text="RTSP / Kamera Adresi:" />
+                                Text="Ağ Profili (Saha LAN / VDS / SITL):" />
+
+                            <ComboBox
+                                x:Name="CmbConnectionProfile"
+                                Height="34"
+                                Margin="0,0,0,10"
+                                VerticalContentAlignment="Center"
+                                FontSize="13"
+                                FontWeight="SemiBold"
+                                SelectionChanged="CmbConnectionProfile_SelectionChanged" />
+
+                            <TextBlock
+                                Margin="0,0,0,6"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource TextSecondary}"
+                                Text="Video Akış / Kamera Adresi:" />
 
                             <TextBox
                                 x:Name="TxtKameraAdi"
                                 Height="38"
                                 Style="{StaticResource ModernTextBox}"
-                                Text="rtsp://kamera.ardas.online:8554/live/kamera" />
+                                Text="https://kamera.ardas.online:8888/live/kamera/index.m3u8" />
 
                             <Button
                                 x:Name="BtnDondur"

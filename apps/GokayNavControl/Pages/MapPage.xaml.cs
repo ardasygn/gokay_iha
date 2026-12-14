@@ -13,6 +13,8 @@ namespace GokayNavControl.Pages
         private bool _isUpdating;
         private bool _suppressFollowEvent;
         private bool _forceFullTrack = true;
+        private bool _preferOfflineMode;
+        private bool _jsOfflineActive;
 
         private int _lastTrackEpoch;
         private long _lastTrackTotal;
@@ -97,23 +99,22 @@ namespace GokayNavControl.Pages
             if (!_isNavigated) return;
 
             string apiKey = await MapApiKeyProvider.GetApiKeyAsync();
-            if (string.IsNullOrWhiteSpace(apiKey))
-            {
-                SetStatusBadge("APİ ANAHTARI GEREKLİ", Color.FromArgb("#F59E0B"));
-                await UpdateConfigUiAsync();
-                ConfigOverlay.IsVisible = true;
-                return;
-            }
+            bool startOffline = _preferOfflineMode || string.IsNullOrWhiteSpace(apiKey);
 
             try
             {
                 string mapId = MapApiKeyProvider.GetMapId();
-                string script = MapTelemetry.BuildInitScript(apiKey, mapId);
+                string script = MapTelemetry.BuildInitScript(apiKey, mapId, startOffline);
                 await MapWebView.EvaluateJavaScriptAsync(script);
 
                 _isMapInitialized = true;
                 _forceFullTrack = true;
-                SetStatusBadge("GPS BEKLENİYOR", Color.FromArgb("#F59E0B"));
+                _jsOfflineActive = startOffline;
+                UpdateOfflineToggleButtonUI();
+
+                SetStatusBadge(
+                    startOffline ? "TAKTİK HARİTA (ÇEVRİMDIŞI)" : "GPS BEKLENİYOR",
+                    startOffline ? Color.FromArgb("#00E5FF") : Color.FromArgb("#F59E0B"));
             }
             catch (Exception ex)
             {
@@ -135,13 +136,19 @@ namespace GokayNavControl.Pages
                 string? rawState = await MapWebView.EvaluateJavaScriptAsync(MapTelemetry.StateScript);
                 MapJsState state = MapTelemetry.ParseState(rawState);
 
-                if (state.AuthError)
+                if (state.IsKnown && state.OfflineMode != _jsOfflineActive)
+                {
+                    _jsOfflineActive = state.OfflineMode;
+                    UpdateOfflineToggleButtonUI();
+                }
+
+                if (state.AuthError && !state.OfflineMode)
                 {
                     SetStatusBadge("API YETKİ HATASI", Color.FromArgb("#EF4444"));
                     return;
                 }
 
-                if (state.LoadError && !_isMapInitialized)
+                if (state.LoadError && !state.OfflineMode && !_isMapInitialized)
                 {
                     SetStatusBadge("YÜKLEME HATASI", Color.FromArgb("#EF4444"));
                     return;
@@ -159,17 +166,35 @@ namespace GokayNavControl.Pages
                 var fix = FlightTrackService.Instance.LatestFix;
                 bool isUsable = MapTelemetry.IsFixUsable(fix, _mavlink.Telemetry.IsConnected, DateTime.UtcNow, TimeSpan.FromSeconds(5));
 
-                if (!_mavlink.Telemetry.IsConnected)
+                if (state.OfflineMode)
                 {
-                    SetStatusBadge("BAĞLANTI YOK", Color.FromArgb("#94A3B8"));
-                }
-                else if (!isUsable)
-                {
-                    SetStatusBadge("GPS BEKLENİYOR", Color.FromArgb("#F59E0B"));
+                    if (!_mavlink.Telemetry.IsConnected)
+                    {
+                        SetStatusBadge("TAKTİK IZGARA (BAĞLANTI YOK)", Color.FromArgb("#94A3B8"));
+                    }
+                    else if (!isUsable)
+                    {
+                        SetStatusBadge("TAKTİK IZGARA (GPS BEKLENİYOR)", Color.FromArgb("#F59E0B"));
+                    }
+                    else
+                    {
+                        SetStatusBadge("TAKTİK IZGARA · CANLI", Color.FromArgb("#10B981"));
+                    }
                 }
                 else
                 {
-                    SetStatusBadge("CANLI TAKİP", Color.FromArgb("#10B981"));
+                    if (!_mavlink.Telemetry.IsConnected)
+                    {
+                        SetStatusBadge("BAĞLANTI YOK", Color.FromArgb("#94A3B8"));
+                    }
+                    else if (!isUsable)
+                    {
+                        SetStatusBadge("GPS BEKLENİYOR", Color.FromArgb("#F59E0B"));
+                    }
+                    else
+                    {
+                        SetStatusBadge("CANLI TAKİP", Color.FromArgb("#10B981"));
+                    }
                 }
 
                 // 4. Konum Anlık Görüntüsü (Yalnızca GPS geçerliyse)
@@ -179,7 +204,7 @@ namespace GokayNavControl.Pages
                     pos = new MapPositionSnapshot(
                         Latitude: f.Latitude,
                         Longitude: f.Longitude,
-                        HeadingDeg: _mavlink.Telemetry.YawDeg,
+                        HeadingDeg: _mavlink.Telemetry.HasHeading ? _mavlink.Telemetry.YawDeg : double.NaN,
                         AltitudeM: _mavlink.Telemetry.AltitudeM,
                         GroundSpeedMps: _mavlink.Telemetry.GroundSpeedMps,
                         BatteryPercent: _mavlink.Telemetry.BatteryPercent,
@@ -228,7 +253,56 @@ namespace GokayNavControl.Pages
             }
         }
 
+        private void UpdateOfflineToggleButtonUI()
+        {
+            if (_jsOfflineActive)
+            {
+                BtnOfflineToggle.Text = "🌐 Google";
+                BtnOfflineToggle.BackgroundColor = Color.FromArgb("#0B2530");
+                BtnOfflineToggle.TextColor = Color.FromArgb("#00E5FF");
+            }
+            else
+            {
+                BtnOfflineToggle.Text = "🧭 Izgara";
+                BtnOfflineToggle.BackgroundColor = Color.FromArgb("#1E293B");
+                BtnOfflineToggle.TextColor = Color.FromArgb("#E2E8F0");
+            }
+        }
+
         // ================= KULLANICI KONTROLLERİ VE BUTONLAR =================
+
+        private async void OnBtnOfflineToggleClicked(object? sender, EventArgs e)
+        {
+            if (!_jsOfflineActive)
+            {
+                _preferOfflineMode = true;
+                _jsOfflineActive = true;
+                UpdateOfflineToggleButtonUI();
+                if (_isMapInitialized)
+                {
+                    try { await MapWebView.EvaluateJavaScriptAsync(MapTelemetry.BuildSetOfflineModeScript(true)); } catch { }
+                }
+                return;
+            }
+
+            string apiKey = await MapApiKeyProvider.GetApiKeyAsync();
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                await DisplayAlertAsync(
+                    "Çevrimdışı Mod",
+                    "Google Maps görünümüne geçmek için ⚙️ ayarlar menüsünden geçerli bir Google Maps API anahtarı kaydedin. Şu an çevrimdışı taktik harita aktiftir.",
+                    "Tamam");
+                return;
+            }
+
+            _preferOfflineMode = false;
+            _jsOfflineActive = false;
+            UpdateOfflineToggleButtonUI();
+            if (_isMapInitialized)
+            {
+                try { await MapWebView.EvaluateJavaScriptAsync(MapTelemetry.BuildSetOfflineModeScript(false)); } catch { }
+            }
+        }
 
         private async void OnSwitchFollowToggled(object? sender, ToggledEventArgs e)
         {
@@ -331,7 +405,13 @@ namespace GokayNavControl.Pages
 
             if (!string.IsNullOrEmpty(enteredKey))
             {
-                await MapApiKeyProvider.SaveApiKeyAsync(enteredKey);
+                bool saved = await MapApiKeyProvider.SaveApiKeyAsync(enteredKey);
+                if (!saved)
+                {
+                    await DisplayAlertAsync("Kayıt Hatası", "API anahtarı güvenli depoya kaydedilemedi.", "Tamam");
+                    return;
+                }
+                _preferOfflineMode = false;
             }
 
             MapApiKeyProvider.SaveMapId(enteredMapId);

@@ -202,6 +202,14 @@
                             Style="{StaticResource ModernButton}" />
 
                         <Button
+                            x:Name="BtnToggleOfflineMap"
+                            Margin="0,0,6,0"
+                            Background="#1E293B"
+                            Click="BtnToggleOfflineMap_Click"
+                            Content="📡 Taktik Harita"
+                            Style="{StaticResource ModernButton}" />
+
+                        <Button
                             x:Name="BtnSettings"
                             Width="36"
                             Click="BtnSettings_Click"
@@ -223,6 +231,22 @@
                         Grid.Column="0"
                         VerticalAlignment="Center"
                         Orientation="Horizontal">
+                        <TextBlock
+                            Margin="0,0,6,0"
+                            VerticalAlignment="Center"
+                            FontSize="11"
+                            FontWeight="SemiBold"
+                            Foreground="#94A3B8"
+                            Text="Profil:" />
+                        <ComboBox
+                            x:Name="CmbConnectionProfile"
+                            Width="105"
+                            Height="30"
+                            Margin="0,0,8,0"
+                            VerticalContentAlignment="Center"
+                            FontSize="11"
+                            FontWeight="SemiBold"
+                            SelectionChanged="CmbConnectionProfile_SelectionChanged" />
                         <TextBlock
                             Margin="0,0,6,0"
                             VerticalAlignment="Center"

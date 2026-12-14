@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Maui.Storage;
 
 namespace GokayNavControl.Services
@@ -6,13 +9,13 @@ namespace GokayNavControl.Services
     /// Google Maps API anahtarını güvenli şekilde yönetir.
     ///
     /// Öncelik sırası:
-    ///   1. Kullanıcının Harita ayarlarından kaydettiği anahtar (SecureStorage / Preferences)
-    ///   2. GOOGLE_MAPS_API_KEY ortam değişkeni
+    ///   1. SecureStorage (platform güvenli deposu)
+    ///   2. Windows üzerinde unpackaged WinUI durumunda DPAPI (%LocalAppData%\GOKAY\NavControl\map_api_key.dpapi)
+    ///   3. GOOGLE_MAPS_API_KEY ortam değişkeni
     ///
     /// Güvenlik:
-    ///   - Anahtar hiçbir zaman konsola loglanmaz.
-    ///   - Hata ve exception mesajlarına dahil edilmez.
-    ///   - Maskelenmiş gösterim (örn. AIzaSy...x8Q) yalnızca ayar arayüzünde kullanıcıya teyit için sunulur.
+    ///   - Düz metin Preferences yedeği kaldırılmıştır; eski düz metin kayıt tespit edilirse otomatik temizlenir/taşınır.
+    ///   - Anahtar hiçbir zaman konsola loglanmaz veya exception mesajlarına dahil edilmez.
     /// </summary>
     public static class MapApiKeyProvider
     {
@@ -27,8 +30,16 @@ namespace GokayNavControl.Services
         private static string? _cachedMapId;
         private static string? _cachedHostedUrl;
 
+#if WINDOWS
+        private static string GetDpapiFilePath()
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(localAppData, "GOKAY", "NavControl", "map_api_key.dpapi");
+        }
+#endif
+
         /// <summary>
-        /// Geçerli anahtarı döndürür (önce yerel ayar, sonra ortam değişkeni).
+        /// Geçerli anahtarı döndürür (önce SecureStorage / Windows DPAPI, sonra ortam değişkeni).
         /// Bulunamazsa veya geçersizse boş dize döner.
         /// </summary>
         public static async Task<string> GetApiKeyAsync()
@@ -38,28 +49,46 @@ namespace GokayNavControl.Services
                 return _cachedKey;
             }
 
-            // 1. Kullanıcı tercihlerinden oku
+            // 1. SecureStorage üzerinden oku
             try
             {
                 string? stored = await SecureStorage.Default.GetAsync(PrefKey);
                 if (MapTelemetry.IsValidApiKeyFormat(stored))
                 {
                     _cachedKey = stored!.Trim();
+                    ScrubLegacyPlaintextPreference();
                     return _cachedKey;
                 }
             }
             catch
             {
-                // SecureStorage bazı platformlarda veya masaüstü emülasyonunda kullanılamayabilir; Preferences'a geri çekil
-                string stored = Preferences.Default.Get(PrefKey, string.Empty);
-                if (MapTelemetry.IsValidApiKeyFormat(stored))
+                // Unpackaged WinUI vb. ortamlarda SecureStorage başarısız olabilir; Windows DPAPI ile devam et
+            }
+
+#if WINDOWS
+            // 2. Windows DPAPI dosyasından oku
+            try
+            {
+                string? dpapiKey = ReadWindowsDpapiKey();
+                if (MapTelemetry.IsValidApiKeyFormat(dpapiKey))
                 {
-                    _cachedKey = stored.Trim();
+                    _cachedKey = dpapiKey!.Trim();
+                    ScrubLegacyPlaintextPreference();
                     return _cachedKey;
                 }
             }
+            catch { }
+#endif
 
-            // 2. Ortam değişkeninden oku
+            // 3. Eski sürümden kalan düz metin Preferences kaydı varsa şifreli depoya taşı ve hemen sil
+            string legacyPlain = TryConsumeLegacyPlaintextPreference();
+            if (MapTelemetry.IsValidApiKeyFormat(legacyPlain))
+            {
+                await SaveApiKeyAsync(legacyPlain);
+                return _cachedKey ?? legacyPlain;
+            }
+
+            // 4. Ortam değişkeninden oku
             try
             {
                 string? env = Environment.GetEnvironmentVariable(EnvVarName);
@@ -75,17 +104,21 @@ namespace GokayNavControl.Services
         }
 
         /// <summary>
-        /// Kullanıcının girdiği API anahtarını kaydeder (veya null/boş ise temizler).
+        /// Kullanıcının girdiği API anahtarını şifreli olarak kaydeder (veya null/boş ise temizler).
+        /// Düz metin Preferences'a kesinlikle yazmaz.
         /// </summary>
         public static async Task<bool> SaveApiKeyAsync(string? apiKey)
         {
             string clean = apiKey?.Trim() ?? string.Empty;
+            ScrubLegacyPlaintextPreference();
 
             if (string.IsNullOrEmpty(clean))
             {
                 _cachedKey = null;
                 try { SecureStorage.Default.Remove(PrefKey); } catch { }
-                Preferences.Default.Remove(PrefKey);
+#if WINDOWS
+                DeleteWindowsDpapiKey();
+#endif
                 return true;
             }
 
@@ -94,18 +127,210 @@ namespace GokayNavControl.Services
                 return false;
             }
 
-            _cachedKey = clean;
+            bool saved = false;
             try
             {
                 await SecureStorage.Default.SetAsync(PrefKey, clean);
+                saved = true;
             }
             catch
             {
-                Preferences.Default.Set(PrefKey, clean);
+#if WINDOWS
+                saved = WriteWindowsDpapiKey(clean);
+#endif
             }
 
-            return true;
+            if (saved)
+            {
+                _cachedKey = clean;
+            }
+
+            return saved;
         }
+
+        private static void ScrubLegacyPlaintextPreference()
+        {
+            try
+            {
+                if (Preferences.Default.ContainsKey(PrefKey))
+                {
+                    Preferences.Default.Remove(PrefKey);
+                }
+            }
+            catch { }
+        }
+
+        private static string TryConsumeLegacyPlaintextPreference()
+        {
+            try
+            {
+                if (!Preferences.Default.ContainsKey(PrefKey)) return string.Empty;
+                string legacy = Preferences.Default.Get(PrefKey, string.Empty);
+                Preferences.Default.Remove(PrefKey);
+                return legacy?.Trim() ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+#if WINDOWS
+        private const int CryptProtectUiForbidden = 0x1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DataBlob
+        {
+            public int cbData;
+            public IntPtr pbData;
+        }
+
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptProtectData(
+            ref DataBlob pDataIn,
+            string? szDataDescr,
+            IntPtr pOptionalEntropy,
+            IntPtr pvReserved,
+            IntPtr pPromptStruct,
+            int dwFlags,
+            out DataBlob pDataOut);
+
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptUnprotectData(
+            ref DataBlob pDataIn,
+            IntPtr ppszDataDescr,
+            IntPtr pOptionalEntropy,
+            IntPtr pvReserved,
+            IntPtr pPromptStruct,
+            int dwFlags,
+            out DataBlob pDataOut);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        private static bool WriteWindowsDpapiKey(string plainText)
+        {
+            byte[] plainBytes = Encoding.UTF8.GetBytes(plainText);
+            IntPtr inPtr = IntPtr.Zero;
+            DataBlob outBlob = default;
+
+            try
+            {
+                inPtr = Marshal.AllocHGlobal(plainBytes.Length);
+                Marshal.Copy(plainBytes, 0, inPtr, plainBytes.Length);
+
+                var inBlob = new DataBlob
+                {
+                    cbData = plainBytes.Length,
+                    pbData = inPtr
+                };
+
+                if (!CryptProtectData(
+                    ref inBlob,
+                    "GokayNavControl.MapApiKey",
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    CryptProtectUiForbidden,
+                    out outBlob))
+                {
+                    return false;
+                }
+
+                byte[] protectedBytes = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, protectedBytes, 0, outBlob.cbData);
+
+                string path = GetDpapiFilePath();
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.WriteAllBytes(path, protectedBytes);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plainBytes);
+                if (inPtr != IntPtr.Zero) Marshal.FreeHGlobal(inPtr);
+                if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            }
+        }
+
+        private static string? ReadWindowsDpapiKey()
+        {
+            string path = GetDpapiFilePath();
+            if (!File.Exists(path)) return null;
+
+            byte[] protectedBytes = File.ReadAllBytes(path);
+            if (protectedBytes.Length == 0) return null;
+
+            IntPtr inPtr = IntPtr.Zero;
+            DataBlob outBlob = default;
+
+            try
+            {
+                inPtr = Marshal.AllocHGlobal(protectedBytes.Length);
+                Marshal.Copy(protectedBytes, 0, inPtr, protectedBytes.Length);
+
+                var inBlob = new DataBlob
+                {
+                    cbData = protectedBytes.Length,
+                    pbData = inPtr
+                };
+
+                if (!CryptUnprotectData(
+                    ref inBlob,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    CryptProtectUiForbidden,
+                    out outBlob))
+                {
+                    return null;
+                }
+
+                byte[] plainBytes = new byte[outBlob.cbData];
+                try
+                {
+                    Marshal.Copy(outBlob.pbData, plainBytes, 0, outBlob.cbData);
+                    return Encoding.UTF8.GetString(plainBytes);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plainBytes);
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (inPtr != IntPtr.Zero) Marshal.FreeHGlobal(inPtr);
+                if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            }
+        }
+
+        private static void DeleteWindowsDpapiKey()
+        {
+            try
+            {
+                string path = GetDpapiFilePath();
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch { }
+        }
+#endif
 
         public static string GetMapId()
         {

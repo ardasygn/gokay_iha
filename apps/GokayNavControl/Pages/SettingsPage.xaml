@@ -89,7 +89,7 @@
 
                 <!--  DURUM ŞERİDİ  -->
                 <Border Style="{StaticResource Card}" Padding="14,10">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
                         <BoxView
                             CornerRadius="6"
                             HeightRequest="12"
@@ -105,6 +105,20 @@
                             VerticalOptions="Center" />
                         <Border
                             Grid.Column="2"
+                            Padding="8,3"
+                            BackgroundColor="#141D2E"
+                            Stroke="{Binding ActiveModuleBadgeColor}"
+                            StrokeThickness="1"
+                            StrokeShape="RoundRectangle 10"
+                            VerticalOptions="Center">
+                            <Label
+                                FontAttributes="Bold"
+                                FontSize="10"
+                                Text="{Binding ActiveModuleDisplayText}"
+                                TextColor="{Binding ActiveModuleBadgeColor}" />
+                        </Border>
+                        <Border
+                            Grid.Column="3"
                             Padding="10,3"
                             BackgroundColor="#0B2530"
                             StrokeThickness="0"
@@ -122,9 +136,9 @@
                 <!--  BAĞLANTI KARTI  -->
                 <Border Style="{StaticResource Card}">
                     <VerticalStackLayout Spacing="12">
-                        <Label Style="{StaticResource CardTitle}" Text="📡  DRONE OTOPİLOT / UDP BAĞLANTISI" />
+                        <Label Style="{StaticResource CardTitle}" Text="📡  DRONE OTOPİLOT / MAVLINK &amp; RF PROFİLİ" />
 
-                        <Grid ColumnDefinitions="*,110" ColumnSpacing="10">
+                        <Grid ColumnDefinitions="*,90,90" ColumnSpacing="8">
                             <VerticalStackLayout Spacing="4">
                                 <Label Style="{StaticResource FieldLabel}" Text="Sunucu / Drone IP adresi" />
                                 <Border Style="{StaticResource Field}">
@@ -132,12 +146,12 @@
                                         x:Name="TxtHost"
                                         Placeholder="127.0.0.1 veya dronekontrol.ardas.online"
                                         Style="{StaticResource FieldEntry}"
-                                        Text="127.0.0.1" />
+                                        Text="dronekontrol.ardas.online" />
                                 </Border>
                             </VerticalStackLayout>
 
                             <VerticalStackLayout Grid.Column="1" Spacing="4">
-                                <Label Style="{StaticResource FieldLabel}" Text="Port" />
+                                <Label Style="{StaticResource FieldLabel}" Text="MAVLink Port" />
                                 <Border Style="{StaticResource Field}">
                                     <Entry
                                         x:Name="TxtPort"
@@ -146,24 +160,38 @@
                                         Text="14550" />
                                 </Border>
                             </VerticalStackLayout>
+
+                            <VerticalStackLayout Grid.Column="2" Spacing="4">
+                                <Label Style="{StaticResource FieldLabel}" Text="RF Port" />
+                                <Border Style="{StaticResource Field}">
+                                    <Entry
+                                        x:Name="TxtRfPort"
+                                        Keyboard="Numeric"
+                                        Style="{StaticResource FieldEntry}"
+                                        Text="14555" />
+                                </Border>
+                            </VerticalStackLayout>
                         </Grid>
 
-                        <!--  Hızlı seçim  -->
+                        <!--  Birleşik Ağ Profilleri  -->
                         <VerticalStackLayout Spacing="2">
-                            <Label Style="{StaticResource FieldLabel}" Text="Hızlı seçim" />
+                            <Label Style="{StaticResource FieldLabel}" Text="Ağ Profili Seçimi (MAVLink + RF + Video HLS)" />
                             <FlexLayout Margin="0,4,0,0" Wrap="Wrap">
                                 <Button
+                                    x:Name="BtnProfileSahaLan"
+                                    Clicked="OnSelectSahaLan"
+                                    Style="{StaticResource ChipBtn}"
+                                    Text="📡 Saha LAN · 192.168.1.221" />
+                                <Button
+                                    x:Name="BtnProfileVds"
                                     Clicked="OnSelectVds"
                                     Style="{StaticResource ChipBtn}"
-                                    Text="☁️ VDS · Bulut" />
+                                    Text="☁️ VDS · dronekontrol.ardas.online" />
                                 <Button
-                                    Clicked="OnSelectWifi"
+                                    x:Name="BtnProfileSitl"
+                                    Clicked="OnSelectSitl"
                                     Style="{StaticResource ChipBtn}"
-                                    Text="🏠 Wi-Fi · 192.168.1.221" />
-                                <Button
-                                    Clicked="OnSelectLocalhost"
-                                    Style="{StaticResource ChipBtn}"
-                                    Text="💻 Localhost" />
+                                    Text="💻 SITL · 127.0.0.1" />
                             </FlexLayout>
                         </VerticalStackLayout>
 
@@ -183,16 +211,16 @@
                 <!--  VİDEO KARTI  -->
                 <Border Style="{StaticResource Card}">
                     <VerticalStackLayout Spacing="12">
-                        <Label Style="{StaticResource CardTitle}" Text="📹  AI KAMERA VİDEO AKIŞI" />
+                        <Label Style="{StaticResource CardTitle}" Text="📹  AI KAMERA VİDEO AKIŞI (MEDIAMTX HLS)" />
 
                         <VerticalStackLayout Spacing="4">
-                            <Label Style="{StaticResource FieldLabel}" Text="MediaMTX HLS / HTTP akış adresi" />
+                            <Label Style="{StaticResource FieldLabel}" Text="HLS (.m3u8) veya RTSP akış adresi (RTSP otomatik HLS'e çevrilir)" />
                             <Border Style="{StaticResource Field}">
                                 <Entry
                                     x:Name="TxtVideoUrl"
                                     FontSize="12"
                                     Style="{StaticResource FieldEntry}"
-                                    Text="http://127.0.0.1:8554/live/kamera" />
+                                    Text="https://kamera.ardas.online:8888/live/kamera/index.m3u8" />
                             </Border>
                         </VerticalStackLayout>
 
@@ -203,7 +231,7 @@
                             FontAttributes="Bold"
                             FontSize="13"
                             HeightRequest="42"
-                            Text="💾 Video Adresini Kaydet"
+                            Text="💾 Uç Nokta Ayarlarını Kaydet"
                             TextColor="White" />
                     </VerticalStackLayout>
                 </Border>

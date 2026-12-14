@@ -1,0 +1,24 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local databases and runtime logs
+*.db
+*.db-wal
+*.db-shm
+storage/logs/
+
+# .NET / Visual Studio build outputs
+[Bb]in/
+[Oo]bj/
+.vs/
+*.csproj.user
+
+# Native C/C++ build directories
+build/
+
+# Local documents, scratch scripts, and generated artifacts
+*.docx
+create_issues.ps1
+docs/anatomy/

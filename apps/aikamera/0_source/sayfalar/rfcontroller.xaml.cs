@@ -2,6 +2,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -9,8 +10,10 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using aikamera.motorlar;
 
 namespace aikamera
 {
@@ -61,7 +64,12 @@ namespace aikamera
 
         private DispatcherTimer _watchdogTimer;
         private DispatcherTimer _fastUiRefreshTimer;
-        private int _watchdogSeconds = 30;
+        private const double RF_WATCHDOG_TIMEOUT_SECONDS = 3.0;
+        private DateTime _lastRfWatchdogFeedUtc = DateTime.MinValue;
+        private DateTime _lastAnyRfPacketUtc = DateTime.MinValue;
+        private bool _hasReceivedAnyRfPacket = false;
+        private IPEndPoint? _configuredRemoteEndPoint = null;
+        private volatile bool _suppressProfileEvent = false;
 
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
@@ -81,19 +89,73 @@ namespace aikamera
             InitializeComponent();
             GridAuditLog.ItemsSource = AuditLogs;
 
-            _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _watchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
             _watchdogTimer.Tick += WatchdogTimer_Tick;
 
             // UI akıcılığı için saniyede 15 kez çalışan hafif arayüz yenileyici
             _fastUiRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(66) };
             _fastUiRefreshTimer.Tick += FastUiRefreshTimer_Tick;
 
+            InitializeConnectionProfileSelector();
+            ConnectionProfileManager.ActiveProfileChanged += OnActiveProfileChanged;
+
             ResetAllUiToNull();
             LogAudit("SİSTEM", "RF İstasyonu Başlatıldı (Bağlantı Bekleniyor)", "HAZIR");
         }
 
+        private void InitializeConnectionProfileSelector()
+        {
+            _suppressProfileEvent = true;
+            try
+            {
+                if (CmbConnectionProfile != null)
+                {
+                    CmbConnectionProfile.ItemsSource = ConnectionProfileManager.Profiles;
+                    var active = ConnectionProfileManager.ActiveProfile;
+                    CmbConnectionProfile.SelectedItem = active;
+                    TxtHost.Text = active.RfHostPort;
+                }
+            }
+            finally
+            {
+                _suppressProfileEvent = false;
+            }
+        }
+
+        private void OnActiveProfileChanged(ConnectionProfile profile)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _suppressProfileEvent = true;
+                try
+                {
+                    if (CmbConnectionProfile != null)
+                    {
+                        CmbConnectionProfile.SelectedItem = profile;
+                    }
+                    if (!_isConnected)
+                    {
+                        TxtHost.Text = profile.RfHostPort;
+                    }
+                }
+                finally
+                {
+                    _suppressProfileEvent = false;
+                }
+            });
+        }
+
+        private void CmbConnectionProfile_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_suppressProfileEvent) return;
+            if (CmbConnectionProfile?.SelectedItem is ConnectionProfile selected)
+            {
+                ConnectionProfileManager.SelectProfile(selected.Kind);
+            }
+        }
+
         // ================= 1. BAĞLANTI YÖNETİMİ =================
-        private void BtnConnect_Click(object sender, RoutedEventArgs e)
+        private async void BtnConnect_Click(object sender, RoutedEventArgs e)
         {
             if (_isConnected)
             {
@@ -104,7 +166,7 @@ namespace aikamera
             string hostInput = TxtHost.Text.Trim();
             if (string.IsNullOrWhiteSpace(hostInput))
             {
-                MessageBox.Show("Lütfen geçerli bir IP:Port girin (Örn: 127.0.0.1:14555)", "Eksik Bilgi", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("Lütfen geçerli bir IP:Port girin (Örn: 192.168.1.221:14555)", "Eksik Bilgi", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -112,10 +174,35 @@ namespace aikamera
             {
                 BtnConnect.IsEnabled = false;
                 string[] parts = hostInput.Split(':');
-                int port = parts.Length > 1 ? int.Parse(parts[1]) : 14555;
+                string host = parts[0].Trim();
+                if (string.IsNullOrWhiteSpace(host))
+                {
+                    host = ConnectionProfileManager.ActiveProfile.Host;
+                }
+                int port = (parts.Length > 1 && int.TryParse(parts[1].Trim(), out int parsedPort) && parsedPort > 0 && parsedPort <= 65535)
+                    ? parsedPort
+                    : ConnectionProfileManager.ActiveProfile.RfPort;
+
+                IPAddress[] ips = await Dns.GetHostAddressesAsync(host);
+                IPAddress targetIp = ips.FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork)
+                    ?? ips.FirstOrDefault()
+                    ?? throw new Exception("Hedef IP çözümlenemedi.");
+
+                _configuredRemoteEndPoint = new IPEndPoint(targetIp, port);
 
                 _udpClient?.Dispose();
                 _udpClient = new UdpClient(port);
+                _remoteSenderEndPoint = _configuredRemoteEndPoint;
+                _hasReceivedAnyRfPacket = false;
+                _lastAnyRfPacketUtc = DateTime.MinValue;
+
+                // Aktif profil IP:14555 ucuna kayıt / el sıkışma paketi gönder
+                try
+                {
+                    byte[] helloBytes = Encoding.UTF8.GetBytes("{\"cmd\":\"PING\"}\n");
+                    await _udpClient.SendAsync(helloBytes, helloBytes.Length, _configuredRemoteEndPoint);
+                }
+                catch { }
 
                 _cts = new CancellationTokenSource();
                 _isConnected = true;
@@ -123,12 +210,12 @@ namespace aikamera
                 BtnConnect.Content = "Bağlantıyı Kes";
                 BtnConnect.Background = BrushRed;
                 LedHeartbeat.Fill = BrushGreen;
-                TxtHeartbeatStatus.Text = "Port Açık (ARM Bekleniyor)";
-                TxtPing.Text = "UDP: Aktif";
-                LblStatusLog.Text = $"Bağlandı ({port}). Okuma başlatmak için sağ üstten 'SİSTEMİ ARM ET' butonuna basın.";
+                TxtHeartbeatStatus.Text = $"UDP {port} Açık ({targetIp})";
+                TxtPing.Text = $"UDP: {targetIp}:{port}";
+                LblStatusLog.Text = $"Bağlandı ({host} [{targetIp}]:{port}). Okuma başlatmak için sağ üstten 'SİSTEMİ ARM ET' butonuna basın.";
 
                 _fastUiRefreshTimer.Start();
-                LogAudit(_currentRole, $"Port {port} Dinlenmeye Başlandı", "BAŞARILI");
+                LogAudit(_currentRole, $"UDP {targetIp}:{port} Dinlenmeye Başlandı", "BAŞARILI");
 
                 _ = Task.Run(() => ReceiveUdpTelemetryLoop(_cts.Token));
             }
@@ -256,8 +343,10 @@ namespace aikamera
                         _lastReceivedFreq = f;
                         _lastReceivedBand = packet.band ?? "";
 
-                        // Watchdog'u besle (aktif tut)
-                        _watchdogSeconds = 30;
+                        // Watchdog'u besle (<= 3.0s)
+                        _hasReceivedAnyRfPacket = true;
+                        _lastAnyRfPacketUtc = DateTime.UtcNow;
+                        _lastRfWatchdogFeedUtc = DateTime.UtcNow;
                     }
                 }
                 catch (OperationCanceledException) { break; }
@@ -272,6 +361,13 @@ namespace aikamera
         // ================= 3. AKICI & HAFİF ARAYÜZ YENİLEYİCİ =================
         private void FastUiRefreshTimer_Tick(object sender, EventArgs e)
         {
+            if (_isConnected && _hasReceivedAnyRfPacket &&
+                (DateTime.UtcNow - _lastAnyRfPacketUtc).TotalSeconds >= RF_WATCHDOG_TIMEOUT_SECONDS)
+            {
+                LedHeartbeat.Fill = BrushRed;
+                TxtHeartbeatStatus.Text = "⚠️ RF Telemetri Kesildi (>3.0s)";
+            }
+
             if (!_isConnected || !_isArmed || _activeListeningMode == 0) return;
 
             if (_realRssi.HasValue)
@@ -403,8 +499,8 @@ namespace aikamera
             UpdateBtn(BtnChannel1, false); UpdateBtn(BtnChannel2, false); UpdateBtn(BtnChannel3, false); UpdateBtn(BtnChannel4, false);
 
             _watchdogTimer.Stop();
-            _watchdogSeconds = 30;
-            LblTimerDisplay.Text = "00:00";
+            _lastRfWatchdogFeedUtc = DateTime.MinValue;
+            LblTimerDisplay.Text = "0.0s";
         }
 
         // TEKRAR BASILINCA KAPANAN (TOGGLE) KANAL FONKSİYONLARI:
@@ -536,16 +632,32 @@ namespace aikamera
 
         private void StartWatchdog()
         {
-            _watchdogSeconds = 30;
+            _lastRfWatchdogFeedUtc = DateTime.UtcNow;
             if (!_watchdogTimer.IsEnabled) _watchdogTimer.Start();
-            LblTimerDisplay.Text = $"00:{_watchdogSeconds:D2}";
+            LblTimerDisplay.Text = $"{RF_WATCHDOG_TIMEOUT_SECONDS:F1}s";
         }
 
-        private void WatchdogTimer_Tick(object sender, EventArgs e)
+        private void WatchdogTimer_Tick(object? sender, EventArgs e)
         {
-            _watchdogSeconds--;
-            LblTimerDisplay.Text = $"00:{Math.Max(0, _watchdogSeconds):D2}";
-            if (_watchdogSeconds <= 0) DisarmAndKillAll();
+            if (!_isConnected || !_isArmed || _activeListeningMode == 0)
+            {
+                _watchdogTimer.Stop();
+                return;
+            }
+
+            double elapsed = (DateTime.UtcNow - _lastRfWatchdogFeedUtc).TotalSeconds;
+            double remaining = Math.Max(0.0, RF_WATCHDOG_TIMEOUT_SECONDS - elapsed);
+            LblTimerDisplay.Text = $"{remaining:F1}s";
+
+            if (elapsed >= RF_WATCHDOG_TIMEOUT_SECONDS)
+            {
+                DisarmAndKillAll();
+                LblTimerDisplay.Text = "TIMEOUT";
+                LedHeartbeat.Fill = BrushRed;
+                TxtHeartbeatStatus.Text = "⚠️ RF Watchdog (>3.0s)";
+                LblStatusLog.Text = "⚠️ RF Telemetri Watchdog zaman aşımı (>3.0s): Sistem güvenlik nedeniyle DISARM edildi!";
+                LogAudit(_currentRole, "RF Telemetri Watchdog Zaman Aşımı (>3.0s)", "DİSARM");
+            }
         }
 
         // ================= 7. AI ANOMALİ TEŞHİS MOTORU =================
@@ -638,6 +750,7 @@ namespace aikamera
 
         protected override void OnClosed(EventArgs e)
         {
+            ConnectionProfileManager.ActiveProfileChanged -= OnActiveProfileChanged;
             Disconnect();
             base.OnClosed(e);
         }

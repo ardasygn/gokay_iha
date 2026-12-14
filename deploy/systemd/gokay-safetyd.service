@@ -1,0 +1,18 @@
+[Unit]
+Description=GOKAY UAV Pure C11 Safety Watchdog & Hardware Interlock Daemon (Core 3 FIFO 80)
+After=gokay-preinit.service
+Requires=gokay-preinit.service
+PartOf=gokay.target
+
+[Service]
+Type=simple
+ExecStart=/opt/gokay/bin/gokay_safetyd
+CPUAffinity=3
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=80
+LimitMEMLOCK=infinity
+Restart=always
+RestartSec=200ms
+
+[Install]
+WantedBy=gokay.target

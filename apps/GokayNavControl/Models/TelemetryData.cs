@@ -10,21 +10,28 @@ namespace GokayNavControl.Models
         private double _altitudeM = 0.0;
         private double _climbRateMps = 0.0;
         private double _groundSpeedMps = 0.0;
-        private int _batteryPercent = 100;
-        private double _batteryVoltage = 24.8;
-        private int _satellites = 14;
-        private string _gpsStatus = "3D Fix";
-        private double _latitude = -35.363261;
-        private double _longitude = 149.165230;
-        private double _lidarDistanceM = 99.0;
-        private string _lidarStatusText = "TEMİZ (Mesafe > 20m)";
+        private int _batteryPercent = 0;
+        private double _batteryVoltage = 0.0;
+        private int _satellites = 0;
+        private string _gpsStatus = "GPS BEKLENİYOR";
+        private bool _hasGpsFix = false;
+        private double _latitude = 0.0;
+        private double _longitude = 0.0;
+        private double _lidarDistanceM = 0.0;
+        private bool _hasLidarData = false;
+        private string _lidarStatusText = "LiDAR VERİSİ YOK";
         private string _aiDetectionText = "HEDEF ARANIYOR...";
         private double _pitchDeg = 0.0;
         private double _rollDeg = 0.0;
         private double _yawDeg = 0.0;
+        private bool _hasHeading = false;
         private bool _isConnected = false;
+        private bool _isLinkLost = false;
         private string _connectionStatus = "Bağlantı Bekleniyor";
         private int _pingMs = 0;
+        private string _activeModuleMode = "NONE";
+        private string _missionPhase = "IDLE";
+        private string _lastCommandAckText = "KOMUT YOK";
 
         public string FlightMode
         {
@@ -90,6 +97,12 @@ namespace GokayNavControl.Models
             set => SetField(ref _gpsStatus, value);
         }
 
+        public bool HasGpsFix
+        {
+            get => _hasGpsFix;
+            set => SetField(ref _hasGpsFix, value);
+        }
+
         public double Latitude
         {
             get => _latitude;
@@ -102,6 +115,18 @@ namespace GokayNavControl.Models
             set => SetField(ref _longitude, value);
         }
 
+        public bool HasLidarData
+        {
+            get => _hasLidarData;
+            set
+            {
+                if (SetField(ref _hasLidarData, value))
+                {
+                    RefreshLidarStatusText();
+                }
+            }
+        }
+
         public double LidarDistanceM
         {
             get => _lidarDistanceM;
@@ -109,19 +134,48 @@ namespace GokayNavControl.Models
             {
                 if (SetField(ref _lidarDistanceM, value))
                 {
-                    if (_lidarDistanceM < 3.5)
-                    {
-                        LidarStatusText = $"DİKKAT! YAKIN ENGEL ({_lidarDistanceM:F1} m)";
-                    }
-                    else if (_lidarDistanceM < 8.0)
-                    {
-                        LidarStatusText = $"ENGEL ALGISI ({_lidarDistanceM:F1} m)";
-                    }
-                    else
-                    {
-                        LidarStatusText = $"ROTA GÜVENLİ ({_lidarDistanceM:F1} m)";
-                    }
+                    RefreshLidarStatusText();
                 }
+            }
+        }
+
+        public void UpdateLidarReading(double distanceM)
+        {
+            _hasLidarData = true;
+            _lidarDistanceM = distanceM;
+            OnPropertyChanged(nameof(HasLidarData));
+            OnPropertyChanged(nameof(LidarDistanceM));
+            RefreshLidarStatusText();
+        }
+
+        public void ClearLidarReading()
+        {
+            _hasLidarData = false;
+            _lidarDistanceM = 0.0;
+            OnPropertyChanged(nameof(HasLidarData));
+            OnPropertyChanged(nameof(LidarDistanceM));
+            RefreshLidarStatusText();
+        }
+
+        private void RefreshLidarStatusText()
+        {
+            if (!_hasLidarData)
+            {
+                LidarStatusText = "LiDAR VERİSİ YOK";
+                return;
+            }
+
+            if (_lidarDistanceM < 3.5)
+            {
+                LidarStatusText = $"DİKKAT! YAKIN ENGEL ({_lidarDistanceM:F1} m)";
+            }
+            else if (_lidarDistanceM < 8.0)
+            {
+                LidarStatusText = $"ENGEL ALGISI ({_lidarDistanceM:F1} m)";
+            }
+            else
+            {
+                LidarStatusText = $"ROTA GÜVENLİ ({_lidarDistanceM:F1} m)";
             }
         }
 
@@ -155,6 +209,12 @@ namespace GokayNavControl.Models
             set => SetField(ref _yawDeg, value);
         }
 
+        public bool HasHeading
+        {
+            get => _hasHeading;
+            set => SetField(ref _hasHeading, value);
+        }
+
         public bool IsConnected
         {
             get => _isConnected;
@@ -166,6 +226,23 @@ namespace GokayNavControl.Models
                 }
             }
         }
+
+        public bool IsLinkLost
+        {
+            get => _isLinkLost;
+            set
+            {
+                if (SetField(ref _isLinkLost, value))
+                {
+                    OnPropertyChanged(nameof(ConnectionBadgeColor));
+                    OnPropertyChanged(nameof(LinkAlertText));
+                }
+            }
+        }
+
+        public string LinkAlertText => IsLinkLost
+            ? "⚠️ BAĞLANTI KOPTU (>3 sn) — GÜVENLİK DURUMU AKTİF"
+            : string.Empty;
 
         public string ConnectionStatus
         {
@@ -179,6 +256,60 @@ namespace GokayNavControl.Models
         {
             get => _pingMs;
             set => SetField(ref _pingMs, value);
+        }
+
+        public string ActiveModuleMode
+        {
+            get => _activeModuleMode;
+            set
+            {
+                string normalized = NormalizeModuleMode(value);
+                if (SetField(ref _activeModuleMode, normalized))
+                {
+                    OnPropertyChanged(nameof(ActiveModuleDisplayText));
+                    OnPropertyChanged(nameof(ActiveModuleBadgeColor));
+                }
+            }
+        }
+
+        public string ActiveModuleDisplayText => ActiveModuleMode switch
+        {
+            "MODE1" => "MODÜL: MODE1",
+            "MODE2" => "MODÜL: MODE2",
+            "MODE3" => "MODÜL: MODE3",
+            _ => "MODÜL: NONE"
+        };
+
+        public string ActiveModuleBadgeColor => ActiveModuleMode switch
+        {
+            "MODE1" => "#22D3EE",
+            "MODE2" => "#F59E0B",
+            "MODE3" => "#A855F7",
+            _ => "#64748B"
+        };
+
+        public string MissionPhase
+        {
+            get => _missionPhase;
+            set => SetField(ref _missionPhase, string.IsNullOrWhiteSpace(value) ? "IDLE" : value.Trim());
+        }
+
+        public string LastCommandAckText
+        {
+            get => _lastCommandAckText;
+            set => SetField(ref _lastCommandAckText, value);
+        }
+
+        public static string NormalizeModuleMode(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "NONE";
+            return raw.Trim().ToUpperInvariant() switch
+            {
+                "1" or "MODE1" or "MODE_1" or "MOD1" or "MODUL1" => "MODE1",
+                "2" or "MODE2" or "MODE_2" or "MOD2" or "MODUL2" => "MODE2",
+                "3" or "MODE3" or "MODE_3" or "MOD3" or "MODUL3" => "MODE3",
+                _ => "NONE"
+            };
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

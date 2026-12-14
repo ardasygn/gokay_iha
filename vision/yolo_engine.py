@@ -59,7 +59,8 @@ AIKAMERA_REPO_DIR = _resolve_aikamera_repo_dir()
 AIKAMERA_MODELS_DIR = str(Path(AIKAMERA_REPO_DIR) / "ai_engine" / "models")
 AIKAMERA_UPSCAYL_EXE = str(Path(AIKAMERA_REPO_DIR) / "ai_engine" / "upscayl-bin.exe")
 GEMINI_API_URL = "https://api.ardas.online/api/kamera/geminisorgula"
-DEFAULT_LICENSE_KEY = "12345"
+# DEFAULT_LICENSE_KEY = ""  # backend api şifreleme geliştirilecek
+DEFAULT_LICENSE_KEY = os.getenv("GOKAY_API_LICENSE_KEY", "")  # backend api şifreleme geliştirilecek
 
 # Türk Plaka Regex (PlakaTespitMotoru.cs -> ValidateAndFormatTurkishPlate)
 TR_PLATE_REGEX = re.compile(r"^([0-9]{2})([A-Z]{1,3})([0-9]{2,4})$")
