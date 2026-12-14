@@ -87,14 +87,15 @@ namespace sayfalar
             }
 
             if (upper == "NONE" ||
-                Regex.IsMatch(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL)\b\s*[:=\s]\s*(NONE|0|OFF|IDLE|YOK)\b"))
+                Regex.IsMatch(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL)\b\s*[:=\s]\s*(NONE|0|OFF|IDLE|YOK)\b") ||
+                Regex.IsMatch(upper, @"\bMODE\b\s*[:=]\s*(NONE|0|OFF|IDLE|YOK)\b"))
             {
                 activeModule = "NONE";
                 return true;
             }
 
-            // Sayısal atama formatı: MODULE_MODE=1 / ACTIVE_MOD:2
-            var numMatch = Regex.Match(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE)\b\s*[:=]\s*([0-3])\b");
+            // Sayısal atama formatı: MODULE_MODE=1 / ACTIVE_MOD:2 / MODE=1
+            var numMatch = Regex.Match(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL|MODE)\b\s*[:=]\s*([0-3])\b");
             if (numMatch.Success && int.TryParse(numMatch.Groups[2].Value, out int num))
             {
                 activeModule = num switch

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GokayNavControl.Models;
 
 namespace GokayNavControl.Services
@@ -418,10 +419,14 @@ namespace GokayNavControl.Services
 
                 case 74: // VFR_HUD
                     {
+                        float airspeed = BitConverter.ToSingle(buf, 0);
                         float groundSpeed = BitConverter.ToSingle(buf, 4);
-                        short heading = BitConverter.ToInt16(buf, 8);
-                        float alt = BitConverter.ToSingle(buf, 12);
-                        float climb = BitConverter.ToSingle(buf, 16);
+                        float alt = BitConverter.ToSingle(buf, 8);
+                        float climb = BitConverter.ToSingle(buf, 12);
+                        short heading = BitConverter.ToInt16(buf, 16);
+                        ushort throttle = BitConverter.ToUInt16(buf, 18);
+                        _ = airspeed;
+                        _ = throttle;
 
                         if (float.IsFinite(groundSpeed))
                         {
@@ -583,21 +588,25 @@ namespace GokayNavControl.Services
 
         private void ParseStatusTextUpdates(string text)
         {
-            string upper = text.ToUpperInvariant();
+            string upper = text.TrimEnd('\0', ' ').Trim().ToUpperInvariant();
 
-            if (upper.Contains("MODE1") || upper.Contains("MODE_1") || upper.Contains("MODUL:1") || upper.Contains("MODULE=1"))
-            {
-                Telemetry.ActiveModuleMode = "MODE1";
-            }
-            else if (upper.Contains("MODE2") || upper.Contains("MODE_2") || upper.Contains("MODUL:2") || upper.Contains("MODULE=2"))
-            {
-                Telemetry.ActiveModuleMode = "MODE2";
-            }
-            else if (upper.Contains("MODE3") || upper.Contains("MODE_3") || upper.Contains("MODUL:3") || upper.Contains("MODULE=3"))
+            if (Regex.IsMatch(upper, @"\bMODE[_\s]?3\b")
+                || Regex.IsMatch(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL|MODE)\b\s*[:=]\s*3\b"))
             {
                 Telemetry.ActiveModuleMode = "MODE3";
             }
-            else if (upper.Contains("MODULE:NONE") || upper.Contains("MODULE=NONE") || upper.Contains("ACTIVE_MOD:0") || upper.Contains("MODULE_MODE:0"))
+            else if (Regex.IsMatch(upper, @"\bMODE[_\s]?2\b")
+                || Regex.IsMatch(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL|MODE)\b\s*[:=]\s*2\b"))
+            {
+                Telemetry.ActiveModuleMode = "MODE2";
+            }
+            else if (Regex.IsMatch(upper, @"\bMODE[_\s]?1\b")
+                || Regex.IsMatch(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL|MODE)\b\s*[:=]\s*1\b"))
+            {
+                Telemetry.ActiveModuleMode = "MODE1";
+            }
+            else if (upper == "NONE"
+                || Regex.IsMatch(upper, @"\b(MODULE_MODE|ACTIVE_MOD|ACTIVE_MODE|MODULE|MODUL|MODE)\b\s*[:=]\s*(NONE|0|OFF|IDLE|YOK)\b"))
             {
                 Telemetry.ActiveModuleMode = "NONE";
             }

@@ -793,7 +793,10 @@ namespace aikamera
                     case MAVLINK_MSG_ID.VFR_HUD:
                         var hud = (mavlink_vfr_hud_t)msg.data;
                         _lastSpeedMps = hud.groundspeed;
-                        _lastHeadingDeg = hud.heading;
+                        if (hud.heading >= 0 && hud.heading <= 360)
+                        {
+                            _lastHeadingDeg = hud.heading;
+                        }
                         LblSpeed.Text = $"{hud.groundspeed:F1} m/s";
                         _currentClimbRate = hud.climb; // Anlık Tırmanma/Düşme Hızı (m/s)
 
