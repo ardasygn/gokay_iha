@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 > **Depo Dalları (Temiz Ayrım):**
-> - **`native-c-cpp` (Bu Dal):** Sadece **Native C11 / C++20 + CMake** uçuş çekirdeği, Gazebo Harmonic / ArduCopter SITL köprüsü, `.NET` YKİ uygulamaları ve zorunlu ArduPilot `.param` doğrulama (`scripts/verify_ardupilot_params.py`, `tests/test_ardupilot_params.py`) dosyalarını içerir; eski Python uçuş çalışma zamanı modülleri çıkarılmıştır.
+> - **`main` / `native-c-cpp` (Varsayılan Dal):** Sadece **Native C11 / C++20 + CMake** uçuş çekirdeği, Gazebo Harmonic / ArduCopter SITL köprüsü, `.NET` YKİ uygulamaları ve zorunlu ArduPilot `.param` doğrulama (`scripts/verify_ardupilot_params.py`, `tests/test_ardupilot_params.py`) dosyalarını içerir; eski Python uçuş çalışma zamanı modülleri çıkarılmıştır.
 > - **[`eski-python-ilk-mimari`](https://github.com/ardasygn/gokay_iha/tree/eski-python-ilk-mimari):** Saf Python v1 mimarisi (C/C++ veya CMake dosyası içermez).
 
 ---
