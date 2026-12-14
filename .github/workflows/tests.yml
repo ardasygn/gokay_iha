@@ -69,11 +69,21 @@ jobs:
         run: |
           ctest --test-dir /tmp/gokay_build_x64 --output-on-failure
 
-      - name: Verify libgokay_c_abi.a has zero heap and zero zmq symbols
+      - name: Verify libgokay_c_abi.a and gokay_safetyd have zero heap, libstdc++, and zmq symbols
         run: |
           nm -u /tmp/gokay_build_x64/libgokay_c_abi.a
           if nm -u /tmp/gokay_build_x64/libgokay_c_abi.a | grep -Eq '^[[:space:]]*U[[:space:]]+(malloc|calloc|realloc|free|zmq_.*)$'; then
             echo "ERROR: Forbidden heap or zmq symbol found in libgokay_c_abi.a"
+            exit 1
+          fi
+          nm -u /tmp/gokay_build_x64/gokay_safetyd
+          if nm -u /tmp/gokay_build_x64/gokay_safetyd | grep -Eq '^[[:space:]]*U[[:space:]]+(malloc|calloc|realloc|free|zmq_.*)$'; then
+            echo "ERROR: Forbidden heap or zmq symbol found in gokay_safetyd"
+            exit 1
+          fi
+          ldd /tmp/gokay_build_x64/gokay_safetyd
+          if ldd /tmp/gokay_build_x64/gokay_safetyd | grep -Eq 'libstdc\+\+|libzmq'; then
+            echo "ERROR: Forbidden C++/ZMQ shared library linked to gokay_safetyd"
             exit 1
           fi
 
@@ -124,13 +134,25 @@ jobs:
             -DGOKAY_BUILD_TESTS=ON
           cmake --build /tmp/gokay_build_arm64 --parallel
 
-      - name: Verify AArch64 ELF architecture and zero heap/zmq symbols in C11 ABI
+      - name: Verify AArch64 ELF architecture and zero heap/C++/zmq symbols in C11 ABI and gokay_safetyd
         run: |
           aarch64-linux-gnu-readelf -h /tmp/gokay_build_arm64/test_shm_abi_c | tee /tmp/arm64_elf.txt
           grep -q "Machine:[[:space:]]*AArch64" /tmp/arm64_elf.txt
+          aarch64-linux-gnu-readelf -h /tmp/gokay_build_arm64/gokay_safetyd | tee /tmp/arm64_safetyd_elf.txt
+          grep -q "Machine:[[:space:]]*AArch64" /tmp/arm64_safetyd_elf.txt
+          aarch64-linux-gnu-readelf -d /tmp/gokay_build_arm64/gokay_safetyd | tee /tmp/arm64_safetyd_dyn.txt
+          if grep -Eq 'libstdc\+\+|libzmq' /tmp/arm64_safetyd_dyn.txt; then
+            echo "ERROR: Forbidden C++/ZMQ dynamic lib in ARM64 gokay_safetyd"
+            exit 1
+          fi
           aarch64-linux-gnu-nm -u /tmp/gokay_build_arm64/libgokay_c_abi.a
           if aarch64-linux-gnu-nm -u /tmp/gokay_build_arm64/libgokay_c_abi.a | grep -Eq '^[[:space:]]*U[[:space:]]+(malloc|calloc|realloc|free|zmq_.*)$'; then
             echo "ERROR: Forbidden heap or zmq symbol found in ARM64 libgokay_c_abi.a"
+            exit 1
+          fi
+          aarch64-linux-gnu-nm -u /tmp/gokay_build_arm64/gokay_safetyd
+          if aarch64-linux-gnu-nm -u /tmp/gokay_build_arm64/gokay_safetyd | grep -Eq '^[[:space:]]*U[[:space:]]+(malloc|calloc|realloc|free|zmq_.*)$'; then
+            echo "ERROR: Forbidden heap or zmq symbol found in ARM64 gokay_safetyd"
             exit 1
           fi
 

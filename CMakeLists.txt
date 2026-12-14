@@ -45,11 +45,12 @@ function(gokay_apply_sanitizers target_name)
 endfunction()
 
 # ==============================================================================
-# 1. Pure C11 Shared Memory ABI & Atomic Operations Static Library
+# 1. Pure C11 Shared Memory ABI, Atomic Ops & MAVLink v2 Wire Codec
 #    (ZERO malloc/calloc/realloc/free, ZERO libstdc++, ZERO libzmq)
 # ==============================================================================
 add_library(gokay_c_abi STATIC
     c/src/shm_atomic_ops.c
+    c/src/mavlink_v2_wire.c
 )
 add_library(gokay::c_abi ALIAS gokay_c_abi)
 
@@ -72,6 +73,42 @@ if(GOKAY_BUILD_RPI_HW)
 else()
     target_compile_definitions(gokay_c_abi PUBLIC GOKAY_BUILD_RPI_HW=0)
 endif()
+
+# ==============================================================================
+# 1b. Pure C11 Safety Daemon Library & Executable (gokay_safetyd — Issue #6)
+#     (ZERO malloc/calloc/realloc/free, ZERO libstdc++, ZERO libzmq)
+# ==============================================================================
+add_library(gokay_safetyd_lib STATIC
+    c/safety_daemon/gokay_safetyd_core.c
+)
+target_include_directories(gokay_safetyd_lib
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/c/include"
+)
+target_link_libraries(gokay_safetyd_lib
+    PUBLIC
+        gokay_c_abi
+)
+set_target_properties(gokay_safetyd_lib PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+gokay_apply_strict_warnings(gokay_safetyd_lib)
+gokay_apply_sanitizers(gokay_safetyd_lib)
+
+add_executable(gokay_safetyd
+    c/safety_daemon/gokay_safetyd.c
+)
+set_target_properties(gokay_safetyd PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    LINKER_LANGUAGE C
+)
+target_link_libraries(gokay_safetyd PRIVATE gokay_safetyd_lib gokay_c_abi)
+gokay_apply_strict_warnings(gokay_safetyd)
+gokay_apply_sanitizers(gokay_safetyd)
 
 # ==============================================================================
 # 2. Optional libzmq Discovery (Non-RT Control Plane; NEVER linked to gokay_c_abi)
@@ -105,6 +142,11 @@ add_library(gokay_cpp_core STATIC
     cpp/src/core/time_sync.cpp
     cpp/src/core/centroid_tf.cpp
     cpp/src/control/module_profiles.cpp
+    cpp/src/control/module_manager.cpp
+    cpp/src/sensors/nfc_scanner.cpp
+    cpp/src/sensors/rangefinder_uart.cpp
+    cpp/src/sensors/telemetry_sensors.cpp
+    cpp/src/comms/pixhawk_mavlink.cpp
 )
 add_library(gokay::cpp_core ALIAS gokay_cpp_core)
 
@@ -232,4 +274,9 @@ if(GOKAY_BUILD_TESTS)
     gokay_add_gtest(test_zmq_control_bus cpp/tests/test_zmq_control_bus.cpp)
     gokay_add_gtest(test_time_sync_tf cpp/tests/test_time_sync_tf.cpp)
     gokay_add_gtest(test_module_interface cpp/tests/test_module_interface.cpp)
+    gokay_add_gtest(test_nfc_modes cpp/tests/test_nfc_modes.cpp)
+    gokay_add_gtest(test_safety_daemon cpp/tests/test_safety_daemon.cpp)
+    target_link_libraries(test_safety_daemon PRIVATE gokay_safetyd_lib)
+    gokay_add_gtest(test_pixhawk_mavlink cpp/tests/test_pixhawk_mavlink.cpp)
+    gokay_add_gtest(test_sensors cpp/tests/test_sensors.cpp)
 endif()
