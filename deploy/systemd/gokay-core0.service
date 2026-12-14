@@ -1,6 +1,7 @@
 [Unit]
-Description=GOKAY UAV Core 0 Camera Tee, RTSP Streamer, SQLite Blackbox & GCS Gateway
+Description=GOKAY UAV Core 0 SQLite Blackbox, GCS Gateway & RF Spectrum Bridge
 After=gokay-preinit.service network-online.target
+Requires=gokay-preinit.service
 Wants=network-online.target
 PartOf=gokay.target
 

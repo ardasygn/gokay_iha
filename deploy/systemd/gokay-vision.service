@@ -1,6 +1,7 @@
 [Unit]
 Description=GOKAY UAV C++20 Vision NCNN YOLO & Kalman/IoU Worker (Core 1-2)
-After=gokay-core0.service
+After=gokay-preinit.service gokay-camd.service
+Requires=gokay-preinit.service
 PartOf=gokay.target
 
 [Service]

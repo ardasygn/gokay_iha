@@ -2,9 +2,9 @@ name: GOKAY IHA CI Tests
 
 on:
   push:
-    branches: [ main, master, native-c-cpp ]
+    branches: [ main, master, native-c-cpp, native-c-cpp-v2 ]
   pull_request:
-    branches: [ main, master, native-c-cpp ]
+    branches: [ main, master, native-c-cpp, native-c-cpp-v2 ]
 
 jobs:
   ardupilot-param-verify:
@@ -32,7 +32,7 @@ jobs:
       - name: Install C/C++ build and test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgtest-dev binutils libzmq3-dev pkg-config libsqlite3-dev libopencv-dev libopencv-contrib-dev
+          sudo apt-get install -y cmake ninja-build libgtest-dev binutils libzmq3-dev pkg-config libsqlite3-dev libopencv-dev libopencv-contrib-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - name: Verify zero forbidden legacy and legacy-subprocess symbols in c/ and cpp/
         run: |
@@ -45,7 +45,7 @@ jobs:
             exit 1
           fi
 
-      - name: Configure and build x64 native core
+      - name: Configure and build x64 native core (Debug/default)
         run: |
           cmake -S . -B /tmp/gokay_build_x64 -G Ninja \
             -DGOKAY_BUILD_RPI_HW=OFF \
@@ -54,9 +54,41 @@ jobs:
             -DGOKAY_ENABLE_TSAN=OFF
           cmake --build /tmp/gokay_build_x64 --parallel
 
+      - name: Verify all 8 runtime binaries exist and pass self-check / plan verification
+        run: |
+          for bin in \
+            gokay_safetyd \
+            gokay_preinit \
+            gokay_launcher \
+            gokay_pixhawk_mavlink \
+            gokay_flight_core \
+            gokay_vision_proc \
+            gokay_camd \
+            gokay_core0_services; do
+            test -x "/tmp/gokay_build_x64/${bin}" || { echo "MISSING BINARY: ${bin}"; exit 1; }
+          done
+          /tmp/gokay_build_x64/gokay_preinit --shm-prefix gokay_ci_sc_ --run-dir /tmp/gokay_ci_preinit
+          /tmp/gokay_build_x64/gokay_launcher --verify-plan
+          /tmp/gokay_build_x64/gokay_pixhawk_mavlink --self-check
+          /tmp/gokay_build_x64/gokay_flight_core --self-check
+          /tmp/gokay_build_x64/gokay_vision_proc --self-check
+          /tmp/gokay_build_x64/gokay_camd --self-check
+          /tmp/gokay_build_x64/gokay_core0_services --self-check
+
       - name: Run CTest (x64)
         run: |
           ctest --test-dir /tmp/gokay_build_x64 --output-on-failure
+
+      - name: Configure, build, and test x64 Release build
+        run: |
+          cmake -S . -B /tmp/gokay_build_release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGOKAY_BUILD_RPI_HW=OFF \
+            -DGOKAY_BUILD_TESTS=ON \
+            -DGOKAY_ENABLE_SANITIZERS=OFF \
+            -DGOKAY_ENABLE_TSAN=OFF
+          cmake --build /tmp/gokay_build_release --parallel
+          ctest --test-dir /tmp/gokay_build_release --output-on-failure
 
       - name: Verify libgokay_c_abi.a and gokay_safetyd have zero heap, libstdc++, and zmq symbols
         run: |
@@ -105,6 +137,7 @@ jobs:
           setarch x86_64 -R ctest --test-dir /tmp/gokay_build_tsan -E '^test_zmq_control_bus$' --output-on-failure
 
   cpp-arm64-cross:
+    name: ARM64 Cross-Compile ELF/Symbol Verification (NOT Hardware Execution)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -115,7 +148,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu libgtest-dev
 
-      - name: Cross-compile for Raspberry Pi 4 (AArch64)
+      - name: Cross-compile for Raspberry Pi 4 (AArch64 ELF verification only — NOT hardware execution)
         run: |
           cmake -S . -B /tmp/gokay_build_arm64 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-rpi4.cmake \
@@ -123,12 +156,22 @@ jobs:
             -DGOKAY_BUILD_TESTS=ON
           cmake --build /tmp/gokay_build_arm64 --parallel
 
-      - name: Verify AArch64 ELF architecture and zero heap/C++/zmq symbols in C11 ABI and gokay_safetyd
+      - name: Verify AArch64 ELF architecture for all runtime targets and zero heap/C++/zmq symbols in C11 ABI & safetyd
         run: |
-          aarch64-linux-gnu-readelf -h /tmp/gokay_build_arm64/test_shm_abi_c | tee /tmp/arm64_elf.txt
-          grep -q "Machine:[[:space:]]*AArch64" /tmp/arm64_elf.txt
-          aarch64-linux-gnu-readelf -h /tmp/gokay_build_arm64/gokay_safetyd | tee /tmp/arm64_safetyd_elf.txt
-          grep -q "Machine:[[:space:]]*AArch64" /tmp/arm64_safetyd_elf.txt
+          for bin in \
+            test_shm_abi_c \
+            gokay_safetyd \
+            gokay_preinit \
+            gokay_launcher \
+            gokay_pixhawk_mavlink \
+            gokay_flight_core \
+            gokay_vision_proc \
+            gokay_camd \
+            gokay_core0_services; do
+            echo "=== Checking AArch64 ELF header: ${bin} ==="
+            aarch64-linux-gnu-readelf -h "/tmp/gokay_build_arm64/${bin}" | tee "/tmp/arm64_${bin}_elf.txt"
+            grep -q "Machine:[[:space:]]*AArch64" "/tmp/arm64_${bin}_elf.txt"
+          done
           aarch64-linux-gnu-readelf -d /tmp/gokay_build_arm64/gokay_safetyd | tee /tmp/arm64_safetyd_dyn.txt
           if grep -Eq 'libstdc\+\+|libzmq' /tmp/arm64_safetyd_dyn.txt; then
             echo "ERROR: Forbidden C++/ZMQ dynamic lib in ARM64 gokay_safetyd"

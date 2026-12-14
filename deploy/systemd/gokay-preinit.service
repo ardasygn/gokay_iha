@@ -1,7 +1,7 @@
 [Unit]
 Description=GOKAY UAV IPC Pre-Initialization Cleanup (/dev/shm and /run/gokay)
 DefaultDependencies=no
-Before=gokay-safetyd.service gokay-flight-core.service gokay-vision.service gokay-core0.service
+Before=gokay-safetyd.service gokay-pixhawk-mavlink.service gokay-flight-core.service gokay-vision.service gokay-camd.service gokay-core0.service
 
 [Service]
 Type=oneshot

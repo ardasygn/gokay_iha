@@ -49,6 +49,8 @@ namespace gokay {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr const char* kSitlRealismTag =
+    "[SIMULATED: static-trees, synthetic-vision, no-hw-wdt, no-uart-takeover, synthetic-payload-ack]";
 
 std::atomic<bool> g_stop_requested{false};
 
@@ -293,6 +295,8 @@ void print_standby_menu(NavAlgoChoice algo, ModuleMode mod, double alt_m) {
     std::printf(
         "\n=========================================================================================================\n"
         "           GOKAY IHA — YENI NATIVE C11 / C++20 KONTROL MERKEZI (GAZEBO + ARDUPILOT + AIKAMERA)           \n"
+        "  %s\n"
+        "  NOTICE: SITL simulation is NOT hardware validation (no physical WDT, no UART takeover).\n"
         "=========================================================================================================\n"
         "  Secili Algoritma : %-16s | Aktif Modul : %-6.*s | Hedef Irtifa : %.1f m\n"
         "---------------------------------------------------------------------------------------------------------\n"
@@ -302,6 +306,7 @@ void print_standby_menu(NavAlgoChoice algo, ModuleMode mod, double alt_m) {
         "  [M] Modul Degistir (MODE1/2/3)  | [R] Acil RTL   | [L] Acil LAND  | [0] Guvenli Cikis\n"
         "=========================================================================================================\n"
         "Seciminiz (tek tus yeterlidir): ",
+        kSitlRealismTag,
         algo_label(algo),
         static_cast<int>(mod_sv.size()),
         mod_sv.data(),
@@ -314,10 +319,12 @@ void print_telemetry_header() {
     std::printf(
         "\n=========================================================================================================\n"
         "  CANLI TELEMETRI & HAKEM PANELI   [1]=Manuel | [2]=Otonom | [A/B/C]=Algo | [M]=Modul | [R]=RTL | [L]=LAND | [0]=Cikis\n"
+        "  %s\n"
         "=========================================================================================================\n"
-        "%-6s | %-6s | %-15s | %-15s | %-12s | %-17s | %-16s | %-5s\n"
+        "%-6s | %-6s | %-15s | %-15s | %-12s | %-17s | %-16s | %-5s | %-12s\n"
         "---------------------------------------------------------------------------------------------------------\n",
-        "ZAMAN", "IRTIFA", "KONUM (N, E)", "ALGO / HEDEF", "EN YAKIN AGAC", "HAKEM LIDERI", "FAZ", "MODUL");
+        kSitlRealismTag,
+        "ZAMAN", "IRTIFA", "KONUM (N, E)", "ALGO / HEDEF", "EN YAKIN AGAC", "HAKEM LIDERI", "FAZ", "MODUL", "BATARYA");
     std::fflush(stdout);
 }
 
@@ -571,7 +578,11 @@ int main(int argc, char** argv) {
     });
 
     std::printf(
+        "\n%s\n"
+        "[GOKAY-C++20] NOTICE: SITL simulation is NOT hardware validation (static trees, synthetic vision, "
+        "no physical WDT, no UART takeover, synthetic payload ack).\n"
         "[GOKAY-C++20] ArduPilot SITL HEARTBEAT bekleniyor (MAVLink UDP %u | YKI Bind 0.0.0.0:%u | VDS -> %s:%u | RF -> %s:%u)...\n",
+        kSitlRealismTag,
         args.mavlink_port,
         gcs->bound_port(),
         args.vds_host.empty() ? "KAPALI" : args.vds_host.c_str(),
@@ -610,6 +621,8 @@ int main(int argc, char** argv) {
     uint64_t last_print_ns = 0ULL;
     uint64_t seq_ctr = 0ULL;
     uint32_t rf_tick = 0U;
+    bool logged_sim_battery_fallback = false;
+    bool logged_live_battery = false;
 
     auto start_autonomous_mission = [&](uint64_t now_ns) {
         if (mission_completed_once || payload_confirmed) {
@@ -678,6 +691,36 @@ int main(int argc, char** argv) {
         const GpsRtk raw_gps = bridge.last_gps_slot();
         const MotorImu raw_mot = bridge.last_motor_slot();
         const RadarAlt raw_rad = bridge.last_radar_slot();
+        const BridgeBatteryTelemetry raw_bat = bridge.last_battery();
+
+        float eff_bat_v = 49.2f;
+        float eff_bat_a = 1.2f;
+        float eff_bat_rem_pct = 95.0f;
+        float eff_bat_pdb_temp_c = 25.0f;
+        const bool bat_is_live = raw_bat.valid;
+        if (bat_is_live) {
+            eff_bat_v = raw_bat.voltage_v;
+            eff_bat_a = raw_bat.current_a;
+            eff_bat_rem_pct = raw_bat.remaining_pct;
+            eff_bat_pdb_temp_c = raw_bat.pdb_temp_c;
+            if (!logged_live_battery) {
+                logged_live_battery = true;
+                std::printf(
+                    "[GOKAY-C++20] Live MAVLink SYS_STATUS battery telemetry received (%.2f V, %.1f%%, %.1f A).\n",
+                    eff_bat_v,
+                    eff_bat_rem_pct,
+                    eff_bat_a);
+                std::fflush(stdout);
+            }
+        } else if (!logged_sim_battery_fallback) {
+            logged_sim_battery_fallback = true;
+            std::printf(
+                "[GOKAY-C++20] [SIMULATED] No live MAVLink SYS_STATUS battery yet; using simulated fallback (%.1f V, %.0f%%) until SYS_STATUS arrives.\n",
+                eff_bat_v,
+                eff_bat_rem_pct);
+            std::fflush(stdout);
+        }
+        core->update_battery_status(eff_bat_v, eff_bat_a, eff_bat_rem_pct, eff_bat_pdb_temp_c);
 
         uav_n_obs = static_cast<double>(raw_gps.north_mm) / 1000.0;
         uav_e_obs = static_cast<double>(raw_gps.east_mm) / 1000.0;
@@ -848,8 +891,12 @@ int main(int argc, char** argv) {
                 snap.heading_deg = static_cast<int16_t>(mot.yaw_cdeg / 100U);
                 snap.heading_cdeg = mot.yaw_cdeg;
                 snap.throttle_pct = mot.throttle_cpct / 100U;
-                snap.battery_mv = 49200U;
-                snap.battery_remaining_pct = 95;
+                snap.battery_mv = static_cast<uint16_t>(
+                    std::clamp(eff_bat_v * 1000.0f, 0.0f, 65535.0f));
+                snap.current_ca = static_cast<int16_t>(
+                    std::clamp(eff_bat_a * 100.0f, -32768.0f, 32767.0f));
+                snap.battery_remaining_pct = static_cast<int8_t>(
+                    std::clamp(eff_bat_rem_pct, -1.0f, 100.0f));
                 snap.armed = bridge.autopilot_armed();
                 snap.custom_mode = bridge.autopilot_custom_mode();
                 snap.phase = ph;
@@ -1458,6 +1505,7 @@ int main(int argc, char** argv) {
             aud.north_m = uav_n_obs;
             aud.east_m = uav_e_obs;
             aud.obstacle_dist_m = nearest_tree_dist_m;
+            aud.battery_v = static_cast<double>(eff_bat_v);
             (void)blackbox.enqueue_decision_audit(std::move(aud));
         }
 
@@ -1480,8 +1528,14 @@ int main(int argc, char** argv) {
             } else {
                 std::snprintf(tree_buf, sizeof(tree_buf), "TEMIZ");
             }
+            char bat_buf[24]{};
+            std::snprintf(bat_buf,
+                          sizeof(bat_buf),
+                          "%s%.1fV",
+                          bat_is_live ? "LIVE:" : "SIM:",
+                          eff_bat_v);
             std::printf(
-                "%5.1fs | %5.2fm | [%+6.2f,%+6.2f] | %-15s | %-12s | %-17.*s | %-16.*s | %.*s\n",
+                "%5.1fs | %5.2fm | [%+6.2f,%+6.2f] | %-15s | %-12s | %-17.*s | %-16.*s | %-5.*s | %-12s\n",
                 static_cast<double>(now_ns - start_wall_ns) / 1e9,
                 uav_alt_obs,
                 uav_n_obs,
@@ -1490,7 +1544,8 @@ int main(int argc, char** argv) {
                 tree_buf,
                 static_cast<int>(dom_sv.size()), dom_sv.data(),
                 static_cast<int>(phase_sv.size()), phase_sv.data(),
-                static_cast<int>(mod_sv.size()), mod_sv.data());
+                static_cast<int>(mod_sv.size()), mod_sv.data(),
+                bat_buf);
             std::fflush(stdout);
         }
     }
