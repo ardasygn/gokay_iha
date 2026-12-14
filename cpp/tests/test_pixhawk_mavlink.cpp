@@ -396,4 +396,150 @@ TEST(PixhawkMavlinkTest, SelfFailsafeAfter200msAndChangeOnlyActuatorAndOverrideP
     cleanup_bridge_shm(shm_cfg);
 }
 
+TEST(PixhawkMavlinkTest, BatteryCallbackOpticalFlowRadAndDefaultOpenShmNoSensorCollision) {
+    const std::string tag = unique_shm("mav_cb_flow");
+    const auto shm_cfg = make_bridge_shm_cfg(tag);
+    cleanup_bridge_shm(shm_cfg);
+
+    // 1. Standalone sensor writer owns 0x06 RadarAlt SHM; default open_shm(shm_cfg) MUST default
+    //    to create_sensor_writers == false and NOT collide with standalone sensor drivers.
+    ShmTripleWriter<RadarAlt> standalone_radar_w;
+    ASSERT_TRUE(standalone_radar_w.open(shm_cfg.shm_sensor_radar, ChannelId::SensorRadar));
+
+    const int ap_fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ASSERT_GE(ap_fd, 0);
+
+    PixhawkMavlinkBridge bridge;
+    ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", 19998U));
+    ASSERT_TRUE(bridge.open_shm(shm_cfg));  // default create_sensor_writers = false
+    EXPECT_FALSE(bridge.owns_sensor_writers());
+
+    // Explicitly requesting create_sensor_writers = true while standalone owns radar MUST fail
+    {
+        PixhawkMavlinkBridge colliding_bridge;
+        BridgeShmConfig col_cfg = shm_cfg;
+        col_cfg.shm_mavlink_hb = tag + "_hb_col";
+        unlink_shm_object(col_cfg.shm_mavlink_hb);
+        EXPECT_FALSE(colliding_bridge.open_shm(col_cfg, true));
+        EXPECT_FALSE(colliding_bridge.owns_sensor_writers());
+        unlink_shm_object(col_cfg.shm_mavlink_hb);
+    }
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(bridge.local_udp_port());
+
+    auto send_frame = [&](const uint8_t* data, std::size_t len) {
+        ASSERT_EQ(::sendto(ap_fd, data, len, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)),
+                  static_cast<ssize_t>(len));
+    };
+
+    // 2. Battery callback invoked on both SYS_STATUS and BATTERY_STATUS with monotonic timestamp_ns
+    std::vector<BatteryTelemetry> cb_events;
+    bridge.set_battery_callback([&](const BatteryTelemetry& b) { cb_events.push_back(b); });
+
+    uint8_t buf[GOKAY_MAV_MAX_FRAME_LEN];
+    gokay_mav_sys_status_t sys{};
+    sys.voltage_mv = 45600U;   // 45.6 V
+    sys.current_ca = 3150;     // 31.5 A
+    sys.battery_remaining = 76;
+    std::size_t flen = gokay_mavlink_encode_sys_status(buf, sizeof(buf), 1U, 1U, 1U, &sys);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(1'000'000'000ULL), 1U);
+
+    ASSERT_EQ(cb_events.size(), 1U);
+    EXPECT_TRUE(cb_events[0].valid);
+    EXPECT_NEAR(cb_events[0].voltage_v, 45.6f, 0.05f);
+    EXPECT_NEAR(cb_events[0].current_a, 31.5f, 0.05f);
+    EXPECT_NEAR(cb_events[0].remaining_pct, 76.0f, 0.1f);
+    EXPECT_EQ(cb_events[0].timestamp_ns, 1'000'000'000ULL);
+
+    gokay_mav_battery_status_t batt{};
+    batt.voltages_mv[0] = 44800U;
+    batt.current_battery_ca = 4200;
+    batt.battery_remaining = 70;
+    batt.temperature_cdeg = 3850;  // 38.5 C
+    flen = gokay_mavlink_encode_battery_status(buf, sizeof(buf), 1U, 1U, 2U, &batt);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(1'500'000'000ULL), 1U);
+
+    ASSERT_EQ(cb_events.size(), 2U);
+    EXPECT_TRUE(cb_events[1].valid);
+    EXPECT_NEAR(cb_events[1].voltage_v, 44.8f, 0.05f);
+    EXPECT_NEAR(cb_events[1].pdb_temp_c, 38.5f, 0.05f);
+    EXPECT_GT(cb_events[1].timestamp_ns, cb_events[0].timestamp_ns);
+    EXPECT_EQ(bridge.last_battery().timestamp_ns, 1'500'000'000ULL);
+
+    // 3. OPTICAL_FLOW_RAD decoding: valid gyro-compensated velocity vs invalid/absent distance
+    auto encode_flow_rad = [](uint8_t* out,
+                              std::size_t cap,
+                              uint8_t seq,
+                              uint32_t integ_us,
+                              float ix,
+                              float iy,
+                              float ixg,
+                              float iyg,
+                              float dist_m,
+                              uint8_t qual) -> std::size_t {
+        uint8_t payload[44]{};
+        std::memcpy(payload + 8, &integ_us, sizeof(integ_us));
+        std::memcpy(payload + 12, &ix, sizeof(ix));
+        std::memcpy(payload + 16, &iy, sizeof(iy));
+        std::memcpy(payload + 20, &ixg, sizeof(ixg));
+        std::memcpy(payload + 24, &iyg, sizeof(iyg));
+        std::memcpy(payload + 36, &dist_m, sizeof(dist_m));
+        payload[43] = qual;
+        const int crc_extra = gokay_mavlink_crc_extra(GOKAY_MAVLINK_MSG_ID_OPTICAL_FLOW_RAD);
+        return gokay_mavlink_encode_frame(out,
+                                          cap,
+                                          1U,
+                                          1U,
+                                          seq,
+                                          GOKAY_MAVLINK_MSG_ID_OPTICAL_FLOW_RAD,
+                                          payload,
+                                          static_cast<uint8_t>(sizeof(payload)),
+                                          static_cast<uint8_t>(crc_extra));
+    };
+
+    // Valid OPTICAL_FLOW_RAD: dt = 0.1 s, rate_x = (0.05 - 0.01)/0.1 = 0.4 rad/s * 2.5 m = 1.0 m/s
+    //                         rate_y = (-0.02 - 0.0)/0.1 = -0.2 rad/s * 2.5 m = -0.5 m/s
+    flen = encode_flow_rad(buf, sizeof(buf), 3U, 100'000U, 0.05f, -0.02f, 0.01f, 0.0f, 2.5f, 220U);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(2'000'000'000ULL), 1U);
+    EXPECT_TRUE(bridge.last_optical_flow().valid);
+    EXPECT_NEAR(bridge.last_optical_flow().flow_comp_m_x, 1.0f, 1e-3f);
+    EXPECT_NEAR(bridge.last_optical_flow().flow_comp_m_y, -0.5f, 1e-3f);
+    EXPECT_NEAR(bridge.last_optical_flow().ground_distance_m, 2.5f, 1e-3f);
+    EXPECT_EQ(bridge.last_optical_flow().quality, 220U);
+    EXPECT_EQ(bridge.last_optical_flow().timestamp_ns, 2'000'000'000ULL);
+
+    // Invalid OPTICAL_FLOW_RAD (negative distance = absent): must mark valid=false & zero velocity
+    flen = encode_flow_rad(buf, sizeof(buf), 4U, 100'000U, 0.05f, -0.02f, 0.0f, 0.0f, -1.0f, 180U);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(2'100'000'000ULL), 1U);
+    EXPECT_FALSE(bridge.last_optical_flow().valid);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_x, 0.0f);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_y, 0.0f);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().ground_distance_m, 0.0f);
+
+    // Invalid OPTICAL_FLOW_RAD (integration_time_us == 0): must mark valid=false & zero velocity
+    flen = encode_flow_rad(buf, sizeof(buf), 5U, 0U, 0.05f, -0.02f, 0.0f, 0.0f, 2.0f, 180U);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(2'200'000'000ULL), 1U);
+    EXPECT_FALSE(bridge.last_optical_flow().valid);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_x, 0.0f);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_y, 0.0f);
+
+    ::close(ap_fd);
+    bridge.close(true);
+    standalone_radar_w.close(true);
+    cleanup_bridge_shm(shm_cfg);
+}
+
 }  // namespace

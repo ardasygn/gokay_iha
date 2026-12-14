@@ -6,7 +6,9 @@
 
 #if GOKAY_HAS_OPENCV_ARUCO
 #include <opencv2/aruco.hpp>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/core/version.hpp>
 #include <opencv2/imgproc.hpp>
 #endif
 
@@ -24,7 +26,8 @@ ArucoDetectionResult ArucoDetector::detect(const CameraFrame& frame,
 #if GOKAY_HAS_OPENCV_ARUCO
     cv::setNumThreads(0);
     if (frame.width <= 0 || frame.height <= 0 ||
-        (frame.channels != 1 && frame.channels != 3)) {
+        (frame.channels != 1 && frame.channels != 3) ||
+        intrinsics_.marker_size_m <= 0.0f) {
         return res;
     }
     const std::size_t expected_bytes =
@@ -45,11 +48,19 @@ ArucoDetectionResult ArucoDetector::detect(const CameraFrame& frame,
         gray = img;
     }
 
-    auto dictionary = cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
-    auto params = cv::aruco::DetectorParameters::create();
     std::vector<int> ids;
     std::vector<std::vector<cv::Point2f>> corners;
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 7)
+    const cv::aruco::Dictionary dictionary =
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
+    const cv::aruco::DetectorParameters params{};
+    const cv::aruco::ArucoDetector detector(dictionary, params);
+    detector.detectMarkers(gray, corners, ids);
+#else
+    auto dictionary = cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
+    auto params = cv::aruco::DetectorParameters::create();
     cv::aruco::detectMarkers(gray, dictionary, corners, ids, params);
+#endif
 
     if (ids.empty()) {
         return res;
@@ -75,31 +86,46 @@ ArucoDetectionResult ArucoDetector::detect(const CameraFrame& frame,
         dist_coeffs.at<double>(0, i) = intrinsics_.dist_coeffs[static_cast<std::size_t>(i)];
     }
 
-    std::vector<std::vector<cv::Point2f>> chosen_corners{corners[static_cast<std::size_t>(chosen_idx)]};
-    std::vector<cv::Vec3d> rvecs;
-    std::vector<cv::Vec3d> tvecs;
-    cv::aruco::estimatePoseSingleMarkers(
-        chosen_corners, intrinsics_.marker_size_m, camera_matrix, dist_coeffs, rvecs, tvecs);
+    const auto& chosen_corners = corners[static_cast<std::size_t>(chosen_idx)];
+    if (chosen_corners.size() != 4U) {
+        return res;
+    }
 
-    if (tvecs.empty() || rvecs.empty()) {
+    const float half = 0.5f * intrinsics_.marker_size_m;
+    const std::vector<cv::Point3f> obj_points{
+        cv::Point3f(-half, half, 0.0f),
+        cv::Point3f(half, half, 0.0f),
+        cv::Point3f(half, -half, 0.0f),
+        cv::Point3f(-half, -half, 0.0f),
+    };
+    cv::Vec3d rvec{};
+    cv::Vec3d tvec{};
+    if (!cv::solvePnP(obj_points,
+                      chosen_corners,
+                      camera_matrix,
+                      dist_coeffs,
+                      rvec,
+                      tvec,
+                      false,
+                      cv::SOLVEPNP_IPPE_SQUARE)) {
         return res;
     }
 
     float sum_x = 0.0f;
     float sum_y = 0.0f;
-    for (const auto& pt : chosen_corners[0]) {
+    for (const auto& pt : chosen_corners) {
         sum_x += pt.x;
         sum_y += pt.y;
     }
 
     res.detected = true;
     res.marker_id = ids[static_cast<std::size_t>(chosen_idx)];
-    res.tx_m = static_cast<float>(tvecs[0][0]);
-    res.ty_m = static_cast<float>(tvecs[0][1]);
-    res.tz_m = static_cast<float>(tvecs[0][2]);
-    res.rx_rad = static_cast<float>(rvecs[0][0]);
-    res.ry_rad = static_cast<float>(rvecs[0][1]);
-    res.rz_rad = static_cast<float>(rvecs[0][2]);
+    res.tx_m = static_cast<float>(tvec[0]);
+    res.ty_m = static_cast<float>(tvec[1]);
+    res.tz_m = static_cast<float>(tvec[2]);
+    res.rx_rad = static_cast<float>(rvec[0]);
+    res.ry_rad = static_cast<float>(rvec[1]);
+    res.rz_rad = static_cast<float>(rvec[2]);
     res.pixel_x = sum_x * 0.25f;
     res.pixel_y = sum_y * 0.25f;
     res.confidence = 1.0f;
@@ -110,7 +136,8 @@ ArucoDetectionResult ArucoDetector::detect(const CameraFrame& frame,
 }
 
 VisionTarget ArucoDetector::to_vision_target(const ArucoDetectionResult& res,
-                                             uint64_t seq) noexcept {
+                                             uint64_t seq,
+                                             bool confirmed_3f) noexcept {
     VisionTarget vt{};
     vt.seq = seq;
     vt.capture_ts_ns = res.timestamp_ns;
@@ -122,9 +149,10 @@ VisionTarget ArucoDetector::to_vision_target(const ArucoDetectionResult& res,
     vt.conf_q16 = static_cast<uint32_t>(
         std::max(0.0f, std::min(1.0f, res.confidence)) * 65536.0f);
     vt.target_detected = res.detected ? 1U : 0U;
-    vt.target_locked_3f = res.detected ? 1U : 0U;
+    // Single-frame detection must never assert 3-frame lock; lock must come from TargetVerifier.
+    vt.target_locked_3f = confirmed_3f ? 1U : 0U;
     vt.target_class = GOKAY_TARGET_CLASS_DRONE;
-    vt.valid = res.detected ? 1U : 0U;
+    vt.valid = (res.detected || confirmed_3f) ? 1U : 0U;
     stamp_slot_crc32(vt);
     return vt;
 }
@@ -147,9 +175,15 @@ CameraFrame ArucoDetector::render_synthetic_marker_frame(int marker_id,
         return frame;
     }
     cv::Mat canvas(height, width, CV_8UC3, cv::Scalar(245, 245, 245));
-    auto dictionary = cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
     cv::Mat marker_gray;
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 7)
+    const cv::aruco::Dictionary dictionary =
+        cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
+    cv::aruco::generateImageMarker(dictionary, marker_id, marker_px, marker_gray, 1);
+#else
+    auto dictionary = cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
     cv::aruco::drawMarker(dictionary, marker_id, marker_px, marker_gray, 1);
+#endif
 
     cv::Mat marker_bgr;
     cv::cvtColor(marker_gray, marker_bgr, cv::COLOR_GRAY2BGR);

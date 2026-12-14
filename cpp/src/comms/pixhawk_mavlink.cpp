@@ -85,6 +85,10 @@ PixhawkMavlinkBridge::~PixhawkMavlinkBridge() {
     close(false);
 }
 
+void PixhawkMavlinkBridge::set_battery_callback(BatteryCallback cb) {
+    battery_cb_ = std::move(cb);
+}
+
 bool PixhawkMavlinkBridge::open_serial(std::string_view device_path, int baudrate) {
     close(false);
     const std::string path_str(device_path);
@@ -198,10 +202,25 @@ void PixhawkMavlinkBridge::set_udp_peer(std::string_view peer_ip, uint16_t peer_
 }
 
 bool PixhawkMavlinkBridge::open_shm(const BridgeShmConfig& shm_cfg, bool create_sensor_writers) {
+    if (shm_opened_) {
+        hb_writer_.close(false);
+        if (owns_sensor_writers_) {
+            gps_writer_.close(false);
+            radar_writer_.close(false);
+            motors_writer_.close(false);
+            lidar_writer_.close(false);
+        }
+        cmd_reader_.close();
+        override_reader_.close();
+        shm_opened_ = false;
+        owns_sensor_writers_ = false;
+    }
+
     shm_cfg_ = shm_cfg;
     owns_sensor_writers_ = create_sensor_writers;
 
     if (!hb_writer_.open(shm_cfg_.shm_mavlink_hb, ChannelId::MavlinkHeartbeat)) {
+        owns_sensor_writers_ = false;
         return false;
     }
 
@@ -210,6 +229,12 @@ bool PixhawkMavlinkBridge::open_shm(const BridgeShmConfig& shm_cfg, bool create_
             !radar_writer_.open(shm_cfg_.shm_sensor_radar, ChannelId::SensorRadar) ||
             !motors_writer_.open(shm_cfg_.shm_sensor_motors, ChannelId::SensorMotorsImu) ||
             !lidar_writer_.open(shm_cfg_.shm_sensor_lidar, ChannelId::SensorLidar)) {
+            gps_writer_.close(false);
+            radar_writer_.close(false);
+            motors_writer_.close(false);
+            lidar_writer_.close(false);
+            hb_writer_.close(false);
+            owns_sensor_writers_ = false;
             return false;
         }
     }
@@ -640,17 +665,27 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
         case GOKAY_MAVLINK_MSG_ID_SYS_STATUS: {
             gokay_mav_sys_status_t sys{};
             if (gokay_mavlink_decode_sys_status(&msg, &sys) != 0) {
+                bool any_valid = false;
                 if (sys.voltage_mv > 0U && sys.voltage_mv < 65535U) {
                     last_battery_.voltage_v = static_cast<float>(sys.voltage_mv) / 1000.0f;
+                    any_valid = true;
                 }
                 if (sys.current_ca >= 0) {
                     last_battery_.current_a = static_cast<float>(sys.current_ca) / 100.0f;
+                    any_valid = true;
                 }
                 if (sys.battery_remaining >= 0) {
                     last_battery_.remaining_pct = static_cast<float>(sys.battery_remaining);
+                    any_valid = true;
                 }
-                last_battery_.valid = true;
-                last_battery_.timestamp_ns = now_ns;
+                if (any_valid) {
+                    last_battery_.valid = true;
+                    const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
+                    last_battery_.timestamp_ns = std::max(last_battery_.timestamp_ns, ts);
+                    if (battery_cb_) {
+                        battery_cb_(last_battery_);
+                    }
+                }
             }
             break;
         }
@@ -658,6 +693,7 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
         case GOKAY_MAVLINK_MSG_ID_BATTERY_STATUS: {
             gokay_mav_battery_status_t batt{};
             if (gokay_mavlink_decode_battery_status(&msg, &batt) != 0) {
+                bool any_valid = false;
                 uint32_t total_mv = 0U;
                 for (uint16_t v : batt.voltages_mv) {
                     if (v != 0U && v != 65535U) {
@@ -671,18 +707,28 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
                 }
                 if (total_mv > 0U) {
                     last_battery_.voltage_v = static_cast<float>(total_mv) / 1000.0f;
+                    any_valid = true;
                 }
                 if (batt.current_battery_ca >= 0) {
                     last_battery_.current_a = static_cast<float>(batt.current_battery_ca) / 100.0f;
+                    any_valid = true;
                 }
                 if (batt.battery_remaining >= 0) {
                     last_battery_.remaining_pct = static_cast<float>(batt.battery_remaining);
+                    any_valid = true;
                 }
                 if (batt.temperature_cdeg != INT16_MAX) {
                     last_battery_.pdb_temp_c = static_cast<float>(batt.temperature_cdeg) / 100.0f;
+                    any_valid = true;
                 }
-                last_battery_.valid = true;
-                last_battery_.timestamp_ns = now_ns;
+                if (any_valid) {
+                    last_battery_.valid = true;
+                    const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
+                    last_battery_.timestamp_ns = std::max(last_battery_.timestamp_ns, ts);
+                    if (battery_cb_) {
+                        battery_cb_(last_battery_);
+                    }
+                }
             }
             break;
         }
@@ -690,10 +736,17 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
         case GOKAY_MAVLINK_MSG_ID_OPTICAL_FLOW: {
             gokay_mav_optical_flow_t fl{};
             if (gokay_mavlink_decode_optical_flow(&msg, &fl) != 0) {
-                last_flow_.valid = true;
-                last_flow_.flow_comp_m_x = fl.flow_comp_m_x;
-                last_flow_.flow_comp_m_y = fl.flow_comp_m_y;
-                last_flow_.ground_distance_m = fl.ground_distance;
+                const bool ok = std::isfinite(fl.flow_comp_m_x) &&
+                                std::isfinite(fl.flow_comp_m_y) &&
+                                std::isfinite(fl.ground_distance) &&
+                                fl.ground_distance > 0.0f;
+                last_flow_.valid = ok;
+                last_flow_.flow_comp_m_x = ok ? fl.flow_comp_m_x : 0.0f;
+                last_flow_.flow_comp_m_y = ok ? fl.flow_comp_m_y : 0.0f;
+                last_flow_.ground_distance_m =
+                    (std::isfinite(fl.ground_distance) && fl.ground_distance > 0.0f)
+                        ? fl.ground_distance
+                        : 0.0f;
                 last_flow_.quality = fl.quality;
                 last_flow_.timestamp_ns = now_ns;
             }
@@ -703,9 +756,35 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
         case GOKAY_MAVLINK_MSG_ID_OPTICAL_FLOW_RAD: {
             gokay_mav_optical_flow_rad_t fl{};
             if (gokay_mavlink_decode_optical_flow_rad(&msg, &fl) != 0) {
-                last_flow_.valid = true;
-                last_flow_.ground_distance_m = fl.distance_m;
-                last_flow_.quality = fl.quality;
+                const bool inputs_ok =
+                    (fl.integration_time_us > 0U) &&
+                    std::isfinite(fl.distance_m) && (fl.distance_m > 0.0f) &&
+                    std::isfinite(fl.integrated_x) && std::isfinite(fl.integrated_y) &&
+                    std::isfinite(fl.integrated_xgyro) && std::isfinite(fl.integrated_ygyro);
+                if (inputs_ok) {
+                    const double dt_s = static_cast<double>(fl.integration_time_us) * 1e-6;
+                    const double rate_x =
+                        (static_cast<double>(fl.integrated_x) -
+                         static_cast<double>(fl.integrated_xgyro)) / dt_s;
+                    const double rate_y =
+                        (static_cast<double>(fl.integrated_y) -
+                         static_cast<double>(fl.integrated_ygyro)) / dt_s;
+                    last_flow_.flow_comp_m_x =
+                        static_cast<float>(rate_x * static_cast<double>(fl.distance_m));
+                    last_flow_.flow_comp_m_y =
+                        static_cast<float>(rate_y * static_cast<double>(fl.distance_m));
+                    last_flow_.ground_distance_m = fl.distance_m;
+                    last_flow_.quality = fl.quality;
+                    last_flow_.valid = true;
+                } else {
+                    // Missing integration_time_us or distance_m <= 0: never fabricate velocities.
+                    last_flow_.valid = false;
+                    last_flow_.flow_comp_m_x = 0.0f;
+                    last_flow_.flow_comp_m_y = 0.0f;
+                    last_flow_.ground_distance_m =
+                        (std::isfinite(fl.distance_m) && fl.distance_m > 0.0f) ? fl.distance_m : 0.0f;
+                    last_flow_.quality = fl.quality;
+                }
                 last_flow_.timestamp_ns = now_ns;
             }
             break;

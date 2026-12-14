@@ -24,6 +24,15 @@ enum class YoloPrecision : uint8_t {
     Int8 = 1,
 };
 
+enum class NcnnModelStatus : uint8_t {
+    NotLoaded = 0,
+    Loaded = 1,
+    LoadErrorMissingFile = 2,
+    LoadErrorUnsupportedFormat = 3,
+    LoadErrorEngineUnavailable = 4,
+    SyntheticHookOnly = 5,
+};
+
 struct YoloDetection {
     float x{0.0f};
     float y{0.0f};
@@ -32,6 +41,7 @@ struct YoloDetection {
     float confidence{0.0f};
     int class_id{0};
     uint8_t target_class{GOKAY_TARGET_CLASS_VEHICLE};
+    bool is_synthetic{false};
 };
 
 struct NcnnYoloConfig {
@@ -112,6 +122,13 @@ public:
                                                   CameraFrame& out_roi);
 
     [[nodiscard]] bool is_ready() const noexcept { return model_loaded_ || static_cast<bool>(hook_); }
+    [[nodiscard]] bool is_model_loaded() const noexcept { return model_loaded_; }
+    [[nodiscard]] bool has_synthetic_hook() const noexcept { return static_cast<bool>(hook_); }
+    [[nodiscard]] NcnnModelStatus model_status() const noexcept { return model_status_; }
+    [[nodiscard]] NcnnModelStatus last_inference_status() const noexcept {
+        return last_inference_status_;
+    }
+    [[nodiscard]] const std::string& last_error() const noexcept { return last_error_; }
     [[nodiscard]] uint64_t last_inference_us() const noexcept { return last_inference_us_; }
     [[nodiscard]] uint64_t keyframe_inference_count() const noexcept { return keyframe_count_; }
     [[nodiscard]] const NcnnYoloConfig& config() const noexcept { return cfg_; }
@@ -122,6 +139,9 @@ private:
     NcnnYoloConfig cfg_{};
     Impl* impl_{nullptr};
     bool model_loaded_{false};
+    NcnnModelStatus model_status_{NcnnModelStatus::NotLoaded};
+    NcnnModelStatus last_inference_status_{NcnnModelStatus::NotLoaded};
+    std::string last_error_{};
     DetectorHook hook_{};
     uint64_t last_inference_us_{0ULL};
     uint64_t keyframe_count_{0ULL};

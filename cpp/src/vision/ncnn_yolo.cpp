@@ -3,15 +3,37 @@
 #include "gokay/clock.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
+#include <string_view>
 
 #if GOKAY_HAS_NCNN
 #include <ncnn/net.h>
 #endif
 
 namespace gokay {
+
+namespace {
+
+bool has_extension_ci(std::string_view path, std::string_view ext) noexcept {
+    if (path.size() < ext.size()) {
+        return false;
+    }
+    const std::size_t off = path.size() - ext.size();
+    for (std::size_t i = 0U; i < ext.size(); ++i) {
+        const auto a = static_cast<unsigned char>(path[off + i]);
+        const auto b = static_cast<unsigned char>(ext[i]);
+        if (std::tolower(a) != std::tolower(b)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
 
 struct NcnnYoloEngine::Impl {
 #if GOKAY_HAS_NCNN
@@ -146,10 +168,44 @@ std::vector<YoloDetection> NcnnYoloEngine::decode_yolo_head(const float* data,
 }
 
 bool NcnnYoloEngine::load_model(const std::string& param_path, const std::string& bin_path) {
+    unload();
     cfg_.param_path = param_path;
     cfg_.bin_path = bin_path;
+    last_error_.clear();
+
+    if (param_path.empty() || bin_path.empty()) {
+        model_status_ = NcnnModelStatus::LoadErrorMissingFile;
+        last_error_ = "NCNN model param_path and bin_path must be non-empty";
+        return false;
+    }
+
+    if (has_extension_ci(param_path, ".onnx") || has_extension_ci(bin_path, ".onnx")) {
+        model_status_ = NcnnModelStatus::LoadErrorUnsupportedFormat;
+        last_error_ = "Unsupported .onnx model format: convert to NCNN .param and .bin first";
+        return false;
+    }
+
+    if (!has_extension_ci(param_path, ".param") || !has_extension_ci(bin_path, ".bin")) {
+        model_status_ = NcnnModelStatus::LoadErrorUnsupportedFormat;
+        last_error_ = "Unsupported model extension: NCNN requires .param and .bin files";
+        return false;
+    }
+
+    std::error_code ec_param;
+    std::error_code ec_bin;
+    const bool param_exists = std::filesystem::is_regular_file(param_path, ec_param) && !ec_param;
+    const bool bin_exists = std::filesystem::is_regular_file(bin_path, ec_bin) && !ec_bin;
+    if (!param_exists || !bin_exists) {
+        model_status_ = NcnnModelStatus::LoadErrorMissingFile;
+        last_error_ = !param_exists ? ("NCNN param file not found: " + param_path)
+                                    : ("NCNN bin file not found: " + bin_path);
+        return false;
+    }
+
 #if GOKAY_HAS_NCNN
-    if (impl_ == nullptr || param_path.empty() || bin_path.empty()) {
+    if (impl_ == nullptr) {
+        model_status_ = NcnnModelStatus::LoadErrorEngineUnavailable;
+        last_error_ = "NCNN internal engine context is null";
         return false;
     }
     impl_->net.clear();
@@ -162,17 +218,24 @@ bool NcnnYoloEngine::load_model(const std::string& param_path, const std::string
     impl_->net.opt.use_int8_inference = (cfg_.precision == YoloPrecision::Int8);
     if (impl_->net.load_param(param_path.c_str()) != 0) {
         model_loaded_ = false;
+        model_status_ = NcnnModelStatus::LoadErrorUnsupportedFormat;
+        last_error_ = "NCNN failed to parse param file: " + param_path;
         return false;
     }
     if (impl_->net.load_model(bin_path.c_str()) != 0) {
         impl_->net.clear();
         model_loaded_ = false;
+        model_status_ = NcnnModelStatus::LoadErrorUnsupportedFormat;
+        last_error_ = "NCNN failed to load model weights: " + bin_path;
         return false;
     }
     model_loaded_ = true;
+    model_status_ = NcnnModelStatus::Loaded;
     return true;
 #else
     model_loaded_ = false;
+    model_status_ = NcnnModelStatus::LoadErrorEngineUnavailable;
+    last_error_ = "NCNN inference engine is not compiled in (GOKAY_HAS_NCNN == 0)";
     return false;
 #endif
 }
@@ -184,10 +247,18 @@ void NcnnYoloEngine::unload() noexcept {
     }
 #endif
     model_loaded_ = false;
+    model_status_ = hook_ ? NcnnModelStatus::SyntheticHookOnly : NcnnModelStatus::NotLoaded;
 }
 
 void NcnnYoloEngine::set_detector_hook(DetectorHook hook) {
     hook_ = std::move(hook);
+    if (!model_loaded_) {
+        if (hook_) {
+            model_status_ = NcnnModelStatus::SyntheticHookOnly;
+        } else if (model_status_ == NcnnModelStatus::SyntheticHookOnly) {
+            model_status_ = NcnnModelStatus::NotLoaded;
+        }
+    }
 }
 
 std::vector<YoloDetection> NcnnYoloEngine::detect(const CameraFrame& frame) {
@@ -197,6 +268,11 @@ std::vector<YoloDetection> NcnnYoloEngine::detect(const CameraFrame& frame) {
     std::vector<YoloDetection> results;
     if (hook_) {
         results = hook_(frame);
+        // Never allow synthetic test hooks to masquerade as real NCNN detections.
+        for (auto& det : results) {
+            det.is_synthetic = true;
+        }
+        last_inference_status_ = NcnnModelStatus::SyntheticHookOnly;
     }
 #if GOKAY_HAS_NCNN
     else if (model_loaded_ && impl_ != nullptr && frame.width > 0 && frame.height > 0 &&
@@ -221,9 +297,17 @@ std::vector<YoloDetection> NcnnYoloEngine::detect(const CameraFrame& frame) {
                 frame.height,
                 cfg_.input_width,
                 cfg_.input_height);
+            for (auto& det : results) {
+                det.is_synthetic = false;
+            }
         }
+        last_inference_status_ = NcnnModelStatus::Loaded;
     }
 #endif
+    else {
+        // No loaded model and no hook: explicitly expose non-loaded status, never fake success.
+        last_inference_status_ = model_status_;
+    }
 
     const uint64_t t1_ns = monotonic_now_ns();
     last_inference_us_ = (t1_ns >= t0_ns) ? ((t1_ns - t0_ns) / 1000ULL) : 0ULL;

@@ -179,4 +179,107 @@ TEST(SensorsTest, GpsOpticalFlowOptionalLidarAnd12s8pBatteryPdb) {
     EXPECT_NE(json.find("\"bms_30a_risk\":true"), std::string::npos);
 }
 
+TEST(SensorsTest, RangefinderSingleFrameBatchVelocityPartialBytesAndInvalidDt) {
+    RangefinderConfig cfg{};
+    cfg.nominal_period_ns = 10'000'000ULL;  // 10 ms (100 Hz)
+    cfg.min_dt_ns = 1'000'000ULL;
+    cfg.max_dt_ns = 1'000'000'000ULL;
+    cfg.stale_timeout_ns = 200'000'000ULL;
+
+    // 1. Single frame: distance decoded, first sample has no prior -> vel=0, invalid velocity
+    {
+        RangefinderUartDriver drv(RangefinderModel::TfMiniS, false, cfg);
+        EXPECT_TRUE(drv.is_stale(1'000'000'000ULL));
+
+        const auto f1 = RangefinderUartDriver::encode_tfmini_frame(500U, 1500U, 2400);
+        EXPECT_EQ(drv.feed_bytes(f1, 1'000'000'000ULL), 1U);
+        EXPECT_EQ(drv.latest_slot().surface_dist_mm, 5000);
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, 0);
+        EXPECT_FALSE(drv.is_velocity_valid());
+        EXPECT_FALSE(drv.is_stale(1'100'000'000ULL));
+        EXPECT_TRUE(drv.is_stale(1'250'000'000ULL));
+
+        // Second single frame +20 ms later descending by 40 mm -> -2000 mm/s
+        const auto f2 = RangefinderUartDriver::encode_tfmini_frame(496U, 1500U, 2400);
+        EXPECT_EQ(drv.feed_bytes(f2, 1'020'000'000ULL), 1U);
+        EXPECT_EQ(drv.latest_slot().surface_dist_mm, 4960);
+        EXPECT_TRUE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, -2000);
+    }
+
+    // 2. Multi-frame batch in a SINGLE feed_bytes() call: MUST compute non-zero accurate velocity!
+    {
+        RangefinderUartDriver drv(RangefinderModel::Tf02Pro, false, cfg);
+        std::vector<uint8_t> batch;
+        // Climbing at +2.0 m/s (+2000 mm/s) at 100 Hz -> +2 cm per 10 ms frame
+        for (uint16_t d_cm : {300U, 302U, 304U, 306U}) {
+            const auto f = RangefinderUartDriver::encode_tfmini_frame(d_cm, 1600U, 2400);
+            batch.insert(batch.end(), f.begin(), f.end());
+        }
+        EXPECT_EQ(drv.feed_bytes(batch, 5'000'000'000ULL), 4U);
+        EXPECT_EQ(drv.latest_slot().surface_dist_mm, 3060);
+        EXPECT_EQ(drv.latest_slot().timestamp_ns, 5'000'000'000ULL);
+        EXPECT_TRUE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, 2000);
+
+        // Second burst of 3 frames 30 ms later descending at -1.0 m/s (-1 cm per 10 ms)
+        std::vector<uint8_t> batch2;
+        for (uint16_t d_cm : {305U, 304U, 303U}) {
+            const auto f = RangefinderUartDriver::encode_tfmini_frame(d_cm, 1600U, 2400);
+            batch2.insert(batch2.end(), f.begin(), f.end());
+        }
+        EXPECT_EQ(drv.feed_bytes(batch2, 5'030'000'000ULL), 3U);
+        EXPECT_EQ(drv.latest_slot().surface_dist_mm, 3030);
+        EXPECT_TRUE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, -1000);
+    }
+
+    // 3. Partial / fragmented bytes across calls + bad checksum
+    {
+        RangefinderUartDriver drv(RangefinderModel::TfMiniS, false, cfg);
+        const auto f = RangefinderUartDriver::encode_tfmini_frame(420U, 1400U, 2400);
+        EXPECT_EQ(drv.feed_bytes(std::span<const uint8_t>(f.data(), 3U), 2'000'000'000ULL), 0U);
+        EXPECT_EQ(drv.feed_bytes(std::span<const uint8_t>(f.data() + 3U, 4U), 2'005'000'000ULL), 0U);
+        EXPECT_EQ(drv.feed_bytes(std::span<const uint8_t>(f.data() + 7U, 2U), 2'010'000'000ULL), 1U);
+        EXPECT_EQ(drv.latest_slot().surface_dist_mm, 4200);
+
+        auto bad = RangefinderUartDriver::encode_tfmini_frame(888U, 1400U, 2400);
+        bad[8] ^= 0x55U;
+        EXPECT_EQ(drv.feed_bytes(bad, 2'020'000'000ULL), 0U);
+        EXPECT_GE(drv.checksum_error_count(), 1ULL);
+        EXPECT_EQ(drv.latest_slot().surface_dist_mm, 4200);
+    }
+
+    // 4. dt <= 0 (duplicate & backwards timestamp) and excessive dt > max_dt_ns guards
+    {
+        RangefinderUartDriver drv(RangefinderModel::TfMiniS, false, cfg);
+        const auto f1 = RangefinderUartDriver::encode_tfmini_frame(200U, 1500U, 2400);
+        const auto f2 = RangefinderUartDriver::encode_tfmini_frame(210U, 1500U, 2400);
+        const auto f3 = RangefinderUartDriver::encode_tfmini_frame(220U, 1500U, 2400);
+        const auto f4 = RangefinderUartDriver::encode_tfmini_frame(230U, 1500U, 2400);
+
+        EXPECT_EQ(drv.feed_bytes(f1, 10'000'000'000ULL), 1U);
+        // Duplicate timestamp (dt == 0) -> velocity marked invalid & zero
+        EXPECT_EQ(drv.feed_bytes(f2, 10'000'000'000ULL), 1U);
+        EXPECT_FALSE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, 0);
+
+        // Backwards timestamp (dt < 0) -> velocity marked invalid & zero, does not rewind clock
+        EXPECT_EQ(drv.feed_bytes(f3, 9'990'000'000ULL), 1U);
+        EXPECT_FALSE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, 0);
+
+        // Next valid frame +10 ms after 10.000s (from 210 cm to 230 cm) -> +20000 mm/s
+        EXPECT_EQ(drv.feed_bytes(f4, 10'010'000'000ULL), 1U);
+        EXPECT_TRUE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, 20000);
+
+        // Excessive dt > max_dt_ns (2.5 s gap) -> velocity marked invalid & zero
+        const auto f5 = RangefinderUartDriver::encode_tfmini_frame(250U, 1500U, 2400);
+        EXPECT_EQ(drv.feed_bytes(f5, 12'510'000'000ULL), 1U);
+        EXPECT_FALSE(drv.is_velocity_valid());
+        EXPECT_EQ(drv.latest_slot().vertical_vel_mmps, 0);
+    }
+}
+
 }  // namespace
