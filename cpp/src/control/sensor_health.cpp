@@ -92,7 +92,31 @@ SensorHealthSnapshot SensorHealthEvaluator::evaluate(const SyncedSensorBundle& b
         }
     }
 
-    // 5. Controlled Degradation Mode
+    // 5. Quadcopter ESC Asymmetric Zero-RPM Propulsion Loss Detection (FI-14)
+    bool propulsion_loss = false;
+    if (bundle.motors.valid != 0U &&
+        bundle.motors.armed != 0U &&
+        bundle.motors.throttle_cpct >= 2500U) {
+        const std::size_t mcount =
+            std::min<std::size_t>(bundle.motors.motor_count, GOKAY_MAX_ESC_CHANNELS);
+        if (mcount >= 2U) {
+            bool any_spinning = false;
+            bool any_stopped = false;
+            for (std::size_t i = 0U; i < mcount; ++i) {
+                if (bundle.motors.rpm[i] >= 1000U) {
+                    any_spinning = true;
+                } else if (bundle.motors.rpm[i] == 0U) {
+                    any_stopped = true;
+                }
+            }
+            if (any_spinning && any_stopped) {
+                propulsion_loss = true;
+                reasons |= health_reason::kPropulsionLoss;
+            }
+        }
+    }
+
+    // 6. Controlled Degradation Mode
     const bool vision_fallback_eligible =
         (gps_score == 0.0f) &&
         camera_target_verified &&
@@ -100,7 +124,8 @@ SensorHealthSnapshot SensorHealthEvaluator::evaluate(const SyncedSensorBundle& b
         (radar_score >= 0.70f);
 
     DegradationMode mode = DegradationMode::Nominal;
-    if ((gps_score == 0.0f && !vision_fallback_eligible) ||
+    if (propulsion_loss ||
+        (gps_score == 0.0f && !vision_fallback_eligible) ||
         ((cfg_.lidar_installed || lidar_ever_healthy_) && lidar_score == 0.0f && alt_m >= 0.50) ||
         (radar_score == 0.0f && alt_m >= 0.50)) {
         mode = DegradationMode::EmergencyHold;

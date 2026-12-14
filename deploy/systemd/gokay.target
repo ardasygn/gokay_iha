@@ -1,0 +1,6 @@
+[Unit]
+Description=GOKAY UAV Native C11/C++20 Production Stack (Zero Python on RPi4)
+Wants=gokay-preinit.service gokay-safetyd.service gokay-flight-core.service gokay-vision.service gokay-core0.service
+
+[Install]
+WantedBy=multi-user.target

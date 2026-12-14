@@ -81,6 +81,19 @@ FlightCommand SafetySupervisor::enforce(const FlightCommand& raw_cmd,
         reasons |= supervisor_reason::kFaultMonitorOverride;
     }
 
+    // 2b. SensorHealth critical propulsion loss enforcement (FI-14)
+    if (ctx.health != nullptr &&
+        (ctx.health->reason_flags & health_reason::kPropulsionLoss) != 0U) {
+        safe.braking_factor = 0.0f;
+        safe.vx_mps = 0.0f;
+        safe.vy_mps = 0.0f;
+        safe.vz_mps = 0.0f;
+        safe.yaw_rate_dps = 0.0f;
+        safe.payload_act_approved = 0U;
+        safe.mission_phase = static_cast<uint8_t>(MissionPhase::EmergencyHold);
+        reasons |= supervisor_reason::kFaultMonitorOverride;
+    }
+
     // 3. Independent gokay_safetyd (0x02) status gate
     const bool safetyd_tripped =
         (!ctx.safetyd_link_ok) ||

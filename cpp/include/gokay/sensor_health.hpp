@@ -38,6 +38,7 @@ inline constexpr uint32_t kLidarSparse = 1U << 5U;
 inline constexpr uint32_t kRadarUnreliable = 1U << 6U;
 inline constexpr uint32_t kRadarDegraded = 1U << 7U;
 inline constexpr uint32_t kCameraFalsePositive = 1U << 8U;
+inline constexpr uint32_t kPropulsionLoss = 1U << 9U;
 }  // namespace health_reason
 
 struct SensorHealthConfig {

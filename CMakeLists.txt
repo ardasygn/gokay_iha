@@ -208,6 +208,7 @@ add_library(gokay_cpp_core STATIC
     cpp/src/comms/pixhawk_mavlink.cpp
     cpp/src/comms/gcs_gateway.cpp
     cpp/src/comms/rf_bridge.cpp
+    cpp/src/runtime/launcher.cpp
 )
 add_library(gokay::cpp_core ALIAS gokay_cpp_core)
 
@@ -300,6 +301,18 @@ target_link_libraries(gokay_preinit PRIVATE gokay_cpp_core)
 gokay_apply_strict_warnings(gokay_preinit)
 gokay_apply_sanitizers(gokay_preinit)
 
+add_executable(gokay_launcher
+    cpp/src/runtime/gokay_launcher.cpp
+)
+set_target_properties(gokay_launcher PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(gokay_launcher PRIVATE gokay_cpp_core)
+gokay_apply_strict_warnings(gokay_launcher)
+gokay_apply_sanitizers(gokay_launcher)
+
 # ==============================================================================
 # 5. Unit Tests (Pure C11 + GoogleTest C++20)
 # ==============================================================================
@@ -388,4 +401,9 @@ if(GOKAY_BUILD_TESTS)
     gokay_add_gtest(test_vision_tracker_ncnn cpp/tests/test_vision_tracker_ncnn.cpp)
     gokay_add_gtest(test_rtsp_streamer cpp/tests/test_rtsp_streamer.cpp)
     gokay_add_gtest(test_storage_gcs_rf cpp/tests/test_storage_gcs_rf.cpp)
+    gokay_add_gtest(test_launcher cpp/tests/test_launcher.cpp)
+    gokay_add_gtest(test_fault_injection cpp/tests/test_fault_injection.cpp)
+    target_link_libraries(test_fault_injection PRIVATE gokay_safetyd_lib)
+    gokay_add_gtest(test_sitl_hil cpp/tests/test_sitl_hil.cpp)
+    target_link_libraries(test_sitl_hil PRIVATE gokay_safetyd_lib)
 endif()

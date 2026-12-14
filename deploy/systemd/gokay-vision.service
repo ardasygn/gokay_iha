@@ -1,0 +1,15 @@
+[Unit]
+Description=GOKAY UAV C++20 Vision NCNN YOLO & Kalman/IoU Worker (Core 1-2)
+After=gokay-core0.service
+PartOf=gokay.target
+
+[Service]
+Type=simple
+ExecStart=/opt/gokay/bin/gokay_vision_proc
+CPUAffinity=1 2
+CPUSchedulingPolicy=other
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=gokay.target
