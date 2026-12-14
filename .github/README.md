@@ -1,10 +1,12 @@
-# 🛸 GÖKAY İHA Takımı - Otonom Uçuş ve Görev Sistemi
+# 🛸 GÖKAY İHA — Native C11 / C++20 Otonom Uçuş ve Görev Sistemi
 
-**28 kg MTOW Ana Taşıyıcı İHA (Mothership) + 8 kg 4x4 İKA (İnsansız Kara Aracı) Taşıma ve Hassas Bırakma Sistemi**
+**28 kg MTOW Ana Taşıyıcı İHA (Mothership) + 8 kg 4x4 İKA / Modüler Görev Sistemi**
 
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
-[![.NET 11.0](https://img.shields.io/badge/.NET-11.0%20%7C%20MAUI-purple.svg)](https://dotnet.microsoft.com/)
+[![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0%20(Native%20C11%2FC%2B%2B20)-blue.svg)](https://github.com/ardasygn/gokay_iha/releases/tag/v2.0.0)
+[![Legacy v1.0.0](https://img.shields.io/badge/Legacy-v1.0.0%20(Python)-lightgrey.svg)](https://github.com/ardasygn/gokay_iha/releases/tag/release)
+[![C11 / C++20](https://img.shields.io/badge/Core-C11%20%7C%20C%2B%2B20-00599C.svg)](../CMakeLists.txt)
 [![MAVLink 2.0](https://img.shields.io/badge/MAVLink-2.0%20%7C%20Pixhawk%206C-orange.svg)](https://mavlink.io/)
+[![.NET](https://img.shields.io/badge/.NET-WPF%20%26%20MAUI-purple.svg)](https://dotnet.microsoft.com/)
 [![Gazebo](https://img.shields.io/badge/Simulation-Gazebo%20Harmonic-green.svg)](https://gazebosim.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -12,184 +14,203 @@
 
 ## 📌 Genel Bakış
 
-**Gökay İHA**, 28 kg azami kalkış ağırlığına (MTOW) sahip ana taşıyıcı bir İHA ve gövdesine entegre 8 kg ağırlığında 4x4 bir İnsansız Kara Aracı'ndan (İKA) oluşan çift platformlu otonom bir görev sistemidir. 
+**GÖKAY İHA**, 28 kg azami kalkış ağırlığına (MTOW) sahip ana taşıyıcı bir İHA ve gövdesine entegre 8 kg ağırlığında 4x4 bir İnsansız Kara Aracı (İKA) / modüler görev faydalı yükünden (`MODE1` / `MODE2` / `MODE3`) oluşan otonom görev sistemidir.
 
-Sistem; karmaşık şehir ve ormanlık ortamlarda LiDAR destekli dinamik engel kaçınma, kamera güdümlü hassas iniş, mekanik kilitli yük bırakma mekanizması (WGM46-A) ve anlık pilot müdahalesi önceliği gibi ileri seviye güvenlik ve otonomi katmanlarını barındırır.
-
-```mermaid
-graph TD
-    A[Here4 RTK GPS / LiDAR / 24GHz Radar / FPV Kamera] --> B[Zaman Eşleyici - 40ms Skew Toleransı]
-    B --> C[Tek Nokta Centroid TF Motoru]
-    C --> D[Otonom Karar Algoritmaları]
-    
-    subgraph Algoritmalar & Öncelik Hakemi
-        D1["Autonomous Nav (50 Öncelik)"]
-        D2["Precision Landing (60 Öncelik)"]
-        D3["Collision Avoidance (80->100 Öncelik)"]
-        D4["Pilot Override (100 Öncelik)"]
-    end
-    
-    D --> D1 & D2 & D3 & D4
-    D1 & D2 & D3 & D4 --> E[Command Arbiter - Komut Hakemi]
-    E --> F[100ms Yoğunluk Filtresi]
-    F --> G[Safety Interlock & Watchdog]
-    G --> H[Pixhawk 6C / MAVLink 2.0]
-    H --> I[4x Hobbywing X8 Motor & ESC]
-```
-
-### Çok Süreçli ZeroMQ Mimarisi (5 Süreç)
-
-```mermaid
-flowchart LR
-    subgraph Vision["1. vision_proc"]
-        V1["Kamera + YOLOv8 + TargetVerifier + RTSP"]
-    end
-    subgraph Mavlink["2. mavlink_proc"]
-        M1["PixhawkBridge (Tek Yazma Yetkisi + 200ms Oz-Failsafe)"]
-    end
-    subgraph FlightCore["3. flight_core_proc"]
-        F1["LatestStore -> Sync -> CentroidTF -> Algo -> Arbiter -> Supervisor -> Interlock"]
-    end
-    subgraph Watchdog["4. watchdog_proc"]
-        W1["Heartbeat <= 200ms Izleyici"]
-    end
-    subgraph Logger["5. gcs_logger_proc"]
-        L1["SQLite Kara Kutu + GCS UDP 14550 + RF UDP 14555"]
-    end
-
-    Vision -- "ZMQ_CONFLATE=1 (MsgPack)" --> FlightCore
-    Mavlink -- "Telemetri: ZMQ_CONFLATE=1" --> FlightCore
-    FlightCore -- "FINAL_PIXHAWK_CMD (Kayipsiz HWM)" --> Mavlink
-    FlightCore -- "Heartbeat (80ms / tick)" --> Watchdog
-    Watchdog -- "EMERGENCY_OVERRIDE (Kayipsiz HWM)" --> Mavlink
-    FlightCore -. "SAFETY_EVENTS / DECISION_AUDIT (Kayipsiz)" .-> Logger
-    Mavlink -. "SAFETY_EVENTS (Kayipsiz)" .-> Logger
-```
-
-### Neden ROS 2 Yerine ZeroMQ?
-
-GÖKAY İHA yazılım yığını hem **Windows** geliştirme/simülasyon istasyonunda hem **Raspberry Pi 4** görev bilgisayarında çalışmakta, ayrıca C# WPF (`apps/aikamera/`) ve C daemon (`docs/SAFETY_C_DAEMON_DESIGN.md`) bileşenleriyle etkileşmektedir:
-- **Çapraz Platform ve Sıfır Derleme Bağımlılığı:** `pyzmq` + `msgpack` Windows ve Linux'ta tek `pip install` ile çalışır; ROS 2'nin Windows'ta Visual Studio/colcon/DDS kurulum yükü yoktur. C# tarafında `NetMQ`, C tarafında `libzmq` ile doğrudan uyumludur.
-- **DDS Discovery Yükü Yok:** Çoklu yayın discovery/multicast trafiği yerine `config/endpoints.py` üzerinden Linux'ta `ipc:///tmp/gokay_*.sock`, Windows'ta `tcp://127.0.0.1:<port>` uç noktaları deterministik olarak bağlanır.
-- **Bayat Veri Atma + Kayıpsız Olay Ayrımı:** Sensör başlıklarında `ZMQ_CONFLATE=1` ile kuyruk birikmesi sıfırlanır (her zaman en güncel kare); `SAFETY_EVENTS`, `FINAL_PIXHAWK_CMD` ve `EMERGENCY_OVERRIDE` başlıklarında ise `CONFLATE` kapatılıp sınırlı HWM ile kayıpsız iletim sağlanır.
-- **Ölçülen Performans (Aşama 4, Masaüstü Windows — RPi 4 ölçümü `TODO(takım): RPi üzerinde çalıştır`):** `30.00 Hz` aktif kontrolde `0.130 ms` P95 tik titreşimi, `25.046 ms` ortalama uçtan uca gecikme, 5 süreç toplam `%2.89` CPU ve `339.1 MB` tepe RAM kullanımı ölçülmüştür.
+`v2.0.0` sürümüyle birlikte uçuş çekirdeği, güvenlik katmanı, haberleşme ve telemetri kayıt altyapısı **Raspberry Pi 4 (ARM64)** hedef donanımı için **Saf C11 + C++20 native mimariye** geçirilmiştir. Sistem; `gokay_safetyd` bağımsız güvenlik daemon'u, POSIX Shared Memory + ZeroMQ hibrit IPC omurgası, 3B engel kaçınma + öncelik hakemi, Gazebo Harmonic + ArduCopter SITL köprüsü ve .NET tabanlı Yer Kontrol İstasyonlarını (`aikamera` ve `GokayNavControl`) bir araya getirir.
 
 ---
 
-## 📁 Proje Dizin Yapısı
+## 🏷️ Sürümler: `v2.0.0` vs `v1.0.0`
 
+| Özellik | **`v2.0.0` (Güncel — `main`)** | **`v1.0.0` (`release` etiketi)** |
+|---|---|---|
+| **Çalışma Zamanı Dili** | **Saf C11** (`gokay_safetyd`, SHM ABI, MAVLink v2 wire) + **C++20** (`FlightCore`, Vision, Comms, Storage) | Python (5 süreçli mimari; günümüzde simülasyon, test ve araç scriptleri için korunmaktadır) |
+| **IPC Omurgası** | **Hibrit IPC:** Gerçek zamanlı akışlarda POSIX SHM (`_Atomic` Triple-Buffer / SPSC Ring + CRC32), kontrol/olay düzleminde ZeroMQ | Tamamen ZeroMQ + MsgPack (`ZMQ_CONFLATE=1` / HWM) |
+| **Güvenlik & Watchdog** | Sıfır heap (`malloc`/`free` yok), sıfır `libzmq`/`libstdc++` bağımlı **200 Hz `gokay_safetyd`** + `/dev/watchdog` + UART devralma | Python içi yazılım watchdog (`200 ms`) |
+| **Hedef Donanım Planı** | Raspberry Pi 4 üzerinde 4 çekirdekli RT izolasyonu (Core 0 / Core 1–2 / Core 3, `SCHED_FIFO`, `mlockall`) | Çapraz platform Python süreçleri |
+| **Sürüm Bağlantısı** | [v2.0.0 Native C11 / C++20](https://github.com/ardasygn/gokay_iha/releases/tag/v2.0.0) | [v1.0.0 Python](https://github.com/ardasygn/gokay_iha/releases/tag/release) |
+
+---
+
+## 🧠 Mimari Genel Bakış & Raspberry Pi 4 Çekirdek Dağılımı
+
+Hedef Raspberry Pi 4 (4 çekirdek, ARM64) görev bilgisayarında gerçek zamanlı uçuş ve güvenlik döngüsü, görüntü işleme ve ağ/kayıt iş yüklerinden çekirdek ve bellek bazında izole edilmiştir:
+
+```mermaid
+flowchart LR
+    subgraph C3["Core 3 (RT Izole, SCHED_FIFO, mlockall)"]
+        SD["gokay_safetyd (Saf C11, 200 Hz, Sifir Heap, /dev/watchdog, UART Takeover)"]
+        FC["FlightCore (C++20, 50-100 Hz: Centroid TF, FSM, Engel Kacinma, Hakem, Supervisor)"]
+        MV["Tek-Yazici MAVLink v2 Koprusu -> Pixhawk 6C"]
+        FC --> MV
+        SD --> MV
+    end
+
+    subgraph C12["Core 1-2 (Goruntu Isleme Hatti)"]
+        CAM["libcamerasrc + tee -> SHM"]
+        YOLO["OpenCV + NCNN (YOLOv8n / YOLO11n Seyrek Cikarim + Kalman/IoU + ROI Plaka + ArUco)"]
+        CAM --> YOLO
+    end
+
+    subgraph C0["Core 0 (OS, Ag, Kayit ve YKI)"]
+        RTSP["RTSP / HLS Yayini"]
+        BB["Asenkron WAL SQLite3 Kara Kutu (SPSC Ring)"]
+        GCS["GCS UDP 14550 + VDS Bulut Rolesi + 4-Bant RF UDP 14555"]
+        ZMQ["ZeroMQ Kontrol / Olay Duzlemi"]
+    end
+
+    CAM -- "tee (Video Kolu)" --> RTSP
+    YOLO -- "POSIX SHM Triple-Buffer (Bloklamaz)" --> FC
+    FC -- "POSIX SHM Heartbeat (200 Hz Kontrol)" --> SD
+    FC -- "POSIX SHM SPSC Ring" --> BB
+    FC <-- "MAVLink v2 / Telemetri" --> GCS
+    FC -. "Kontrol & Olay Mesajlari" .-> ZMQ
 ```
-gökay/
-├── .github/              # GitHub CI iş akışları, README, LICENSE, .gitignore ve .gitattributes
-├── algorithms/           # Otonom uçuş algoritmaları (Rota sürüşü, engel kaçınma, hassas iniş, pilot müdahalesi)
-├── apps/                 # Yer Kontrol İstasyonu (GCS) uygulamaları
-│   ├── aikamera/         # C# WPF AI Kamera İstasyonu (YOLOv8 ONNX, Upscayl AI, MediaMTX RTSP, OCR)
-│   └── GokayNavControl/  # .NET MAUI Çapraz Platform (Android & Windows) Yer Kontrol İstasyonu
-├── config/               # Güvenlik eşikleri, sensör ofsetleri, ZeroMQ portları ve Python requirements.txt
-├── control/              # Görev FSM, Sensör Sağlık Puanı, Bağımsız Güvenlik Amiri, Hakem ve Watchdog
-├── core/                 # PubSubBus, ZmqBus (CONFLATE/HWM), LatestStore, Centroid TF, MsgPack (schema_v)
-├── docs/                 # Mimari kılavuzları, ArduPilot failsafe, saha testi, İKA ve şartname uyumu
-├── drivers/              # Pixhawk 6C MAVLink köprüsü ve AIKamera orkestrasyon cephesi
-├── mavlink/              # UDP 14550 Yer Kontrol İstasyonu (GCS) ve VDS MAVLink ağ geçidi
-├── rf/                   # UDP 14555 4-bant RF spektrum ve GNSS jammer telemetrisi
-├── runtime/              # Çalışma zamanı giriş noktaları (main.py, run_multiprocess.py)
-├── scripts/              # Başlatıcılar (SISTEMI_BASLAT.bat), kıyaslama, HIL kabul ve karar açıklama araçları
-├── sensors/              # Sensör arayüzleri ve yayıncı sınıfları
-├── simulation/           # Gazebo Harmonic 3D fizik simülasyonu, şehir/orman öğeleri ve FPV kamera çizicisi
-├── storage/              # SQLite tabanlı kara kutu telemetri, karar denetim ve replay motoru
-├── tests/                # Otomatik uçuş öncesi, HIL donanım, füzyon ve görev otonomisi testleri
-├── video/                # MediaMTX canlı H.264 RTSP yayıncısı
-└── vision/               # YOLOv8 ONNX araç/plaka motoru ve çok kareli hedef doğrulama (TargetVerifier)
-```
+
+---
+
+## 🔄 Hibrit IPC Mimarisi (POSIX SHM + ZeroMQ)
+
+Zaman kritik uçuş ve güvenlik döngüleri `libzmq` veya dinamik bellek tahsisine bağımlı değildir. Her veri kanalının tek ve açık bir taşıma mekanizması vardır (ayrıntılar için bkz. [`docs/IPC_CONTRACT.md`](../docs/IPC_CONTRACT.md)):
+
+| Katman | Taşıma Mekanizması | Veri Doğrulama & Kural | Kullanım Alanları |
+|---|---|---|---|
+| **Gerçek Zamanlı / Kritik Veri Yolu** | **POSIX Shared Memory (SHM)** | `_Atomic` `acquire`/`release`, **Triple-Buffer** (en güncel durum) ve **Lock-Free SPSC Ring** (kayıpsız akış), CRC32, sequence counter, monotonik zaman damgası, bayat veri (stale) zaman aşımı | Kamera karesi/algılama, IMU/LiDAR/RTK/Radar sensör füzyonu, `gokay_safetyd` heartbeat & override komutları, kara kutu olay halkası |
+| **Kontrol & Bildirim Düzlemi** | **ZeroMQ** | Kritik güvenlik döngüsünden izole, asenkron mesajlaşma | Modüller arası kritik olmayan kontrol komutları, konfigürasyon, durum bildirimleri, harici olay ve telemetri yayınları |
 
 ---
 
 ## 🚀 Başlıca Özellikler
 
-### 1. Karar ve Güvenlik Mimarisi
-* **Hacimsel Merkez (Centroid TF):** Sensör konumları ve açısal sapmalarını İHA'nın dinamik ağırlık merkezine göre anlık olarak dengeler.
-* **Adaptif Frekans Kontrolü:** Tehdit yokken CPU tasarrufu için **5 Hz Nöbet Modu**, hedef veya engel yaklaştığında **30 Hz (Sensörler) / 50 Hz (Motorlar)** alarm frekansı.
-* **WGM46-A Çift Kilitli Kepçe Güvenliği:** İKA bırakma mekanizması, sadece `irtifa <= 0.35m`, `düşey hız <= 0.20m/s`, `eğim <= 8.0°` ve `faz == RELEASE_IKA` şartlarının tamamı sağlandığında tetiklenir.
-* **200 ms Bekçi Köpeği (Watchdog):** Kontrol sinyali 200 ms kesilirse otonom havada asılı kalma (`EMERGENCY_HOLD`) devreye girer.
+### 1. Karar, Güvenlik ve Modüler Görev
+* **Çoklu Görev Modları (`MODE1` / `MODE2` / `MODE3`):** Ana taşıyıcı İHA ile İKA taşıma/bırakma ve modüler faydalı yük senaryolarını tek FSM çekirdeğinde yönetir ([`docs/MODULER_SISTEM_MIMARISI.md`](../docs/MODULER_SISTEM_MIMARISI.md)).
+* **WGM46-A Çift Kilitli Yük Bırakma Güvenliği:** İKA bırakma mekanizması yalnızca `irtifa <= 0.35 m`, `düşey hız <= 0.20 m/s`, `eğim <= 8.0°` ve `faz == RELEASE_IKA` şartlarının tamamı eşzamanlı doğrulandığında tetiklenir.
+* **Manuel Uçuşta da Aktif 3B Engel Kaçınma & Öncelik Hakemi:** Komut Hakemi (`Command Arbiter`), `PILOT_OVERRIDE` sırasında dahi kritik engel eşiğinde `COLLISION_AVOIDANCE` korumasını devreye alabilir; `gokay_safetyd` ise `FlightCore` donduğunda Pixhawk UART yazma yetkisini devralır.
+* **Centroid TF & Sensör Sağlık Puanı:** Sensör ofsetlerini dinamik ağırlık merkezine göre hizalar, geçici bağlantı/GPS dalgalanmalarını yönetir.
 
-### 2. Yer Kontrol İstasyonları (GCS)
-* **GÖKAY NavControl (.NET MAUI):** Android ve Windows üzerinde çalışan, dokunmatik uyumlu, HUD telemetrili ve Google Maps destekli hafif mobil/masaüstü GCS.
-* **AI Kamera İstasyonu (WPF):** DirectML hızlandırmalı YOLOv8 ONNX ile araç ve plaka tespiti, Tesseract OCR ve 4x Upscayl süper çözünürlük motoru barındıran gelişmiş masaüstü istasyonu.
+### 2. Yer Kontrol İstasyonları (YKİ / GCS)
+* **AI Kamera İstasyonu (`apps/aikamera/`):** C# WPF tabanlı, DirectML hızlandırmalı YOLOv8 ONNX araç/plaka tespiti, RTSP/HLS canlı akış, manuel klavye/gaz kontrol penceresi ve MAVLink telemetri arayüzü.
+* **GÖKAY NavControl (`apps/GokayNavControl/`):** .NET MAUI (Android & Windows) dokunmatik uyumlu mobil/masaüstü YKİ, HUD telemetrisi ve VDS bulut MAVLink rölesi desteği.
 
 ---
 
-## ⚡ Hızlı Başlangıç
+## 📁 Proje Dizin Yapısı
 
-### 1. Kurulum
+```text
+gokay_iha/
+├── .github/                  # GitHub CI iş akışları, README.md, LICENSE
+├── c/                        # Saf C11 çekirdek katmanı (sıfır heap, ZERO libstdc++/libzmq)
+│   ├── include/              # SHM ABI yapıları, atomik yardımcılar, MAVLink v2 wire başlıkları
+│   ├── src/                  # shm_atomic_ops.c, mavlink_v2_wire.c
+│   └── safety_daemon/        # 200 Hz bağımsız gokay_safetyd ve /dev/watchdog sürücüsü
+├── cpp/                      # C++20 uçuş, haberleşme, algılama ve kayıt modülleri
+│   ├── include/              # FlightCore, Arbiter, FSM, CentroidTF, Vision, Comms, Storage başlıkları
+│   ├── src/                  # Native C++20 kaynak kodları ve SITL çalıştırıcısı
+│   └── tests/                # C11 / C++20 birim ve entegrasyon testleri (CTest)
+├── cmake/
+│   └── toolchains/           # ARM64 Raspberry Pi 4 çapraz derleme (aarch64-rpi4.cmake)
+├── deploy/systemd/           # RPi 4 Core izolasyonu (cmdline-rpi4-rt.txt) ve systemd birimleri
+├── gazebo/                   # Gazebo Harmonic 3B orman/pist dünyası (gokay_mission_world.sdf) ve SITL param
+├── apps/
+│   ├── aikamera/             # C# WPF AI Kamera & Manuel Kontrol Yer Kontrol İstasyonu
+│   └── GokayNavControl/      # .NET MAUI (Android / Windows) Yer Kontrol İstasyonu
+├── docs/                     # Mimari kararlar (ADR), IPC sözleşmesi, C daemon tasarımı ve test planları
+├── scripts/                  # WSL2/Linux derleme, Gazebo SITL, RPi benchmark ve doğrulama araçları
+├── CMakeLists.txt            # Native C11 / C++20 CMake yapılandırması
+├── BASLAT_GAZEBO_YENI_SISTEM.bat  # Tek tık Gazebo + ArduCopter SITL + AIKamera + C++20 başlatıcı
+│
+└── [Simülasyon, Test ve v1.0.0 Referans Python Modülleri]
+    ├── algorithms/  config/  control/  core/  drivers/  mavlink/
+    ├── rf/  runtime/  sensors/  simulation/  storage/  tests/  video/  vision/
+```
+
+---
+
+## ⚡ Hızlı Başlangıç (Derleme, Test ve Simülasyon)
+
+### 1. Native C11 / C++20 Derleme ve CTest (Linux / WSL2)
 
 ```bash
-# Depoyu klonlayın
 git clone https://github.com/ardasygn/gokay_iha.git
-cd gokay
+cd gokay_iha
 
-# Git yoksayma ve satır sonu kurallarını etkinleştirin
-git config core.excludesFile .github/.gitignore
-git config core.attributesFile .github/.gitattributes
-
-# Python bağımlılıklarını yükleyin
-pip install -r config/requirements.txt
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGOKAY_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
-### 2. Canlı Otonomi Simülasyonunu Çalıştırma
+> **Doğrulanan Masaüstü/WSL2 Test Sonuçları:** Tüm hedefler `-Wall -Wextra -Werror` ile derlenir (`20/20` CTest geçti). `libgokay_c_abi.a` ve `gokay_safetyd` ikililerinde `malloc`/`free`, `libstdc++` veya `libzmq` sembolü bulunmadığı doğrulanmıştır. İsteğe bağlı olarak `-DGOKAY_ENABLE_SANITIZERS=ON` (ASan+UBSan) veya `-DGOKAY_ENABLE_TSAN=ON` etkinleştirilebilir.
 
-Tüm sensör akışlarını, Centroid TF motorunu ve güvenlik kilitlerini terminal üzerinde canlı test etmek için:
+### 2. Raspberry Pi 4 (ARM64) Çapraz Derleme
 
 ```bash
-python runtime/main.py --sim-duration-sec 5
+cmake -S . -B build-arm64 \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-rpi4.cmake \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DGOKAY_BUILD_RPI_HW=ON \
+  -DGOKAY_BUILD_TESTS=OFF
+cmake --build build-arm64 -j
 ```
 
-### 3. Gazebo Harmonic & ArduPilot SITL Görevi
+### 3. Gazebo Harmonic + ArduCopter SITL + AIKamera (Windows + WSL2)
 
-Gazebo 3B dünyasında rastgele engelli şehir ve devriye görevini başlatmak için:
+[`gazebo/gokay_mission_world.sdf`](../gazebo/gokay_mission_world.sdf) sahnesi üzerinde **Waypoint+Hedef**, **Lawnmower Tarama** ve **Spiral Tarama** algoritmalarıyla Manuel veya Otonom (`MODE1` / `MODE2` / `MODE3`) uçuş simülasyonunu başlatmak için:
 
-```bash
-python simulation/gazebo_mission.py
+```cmd
+BASLAT_GAZEBO_YENI_SISTEM.bat
 ```
 
-### 4. Otomatik Testleri, Hata Matrisini ve Performans Kıyaslamasını Çalıştırma
+### 4. Referans Python Test Paketi (`v1.0.0` Uyumluluk & Simülasyon Araçları)
 
 ```bash
 python -m unittest discover -s tests -v
-python -m tests.test_preflight_scenarios --matrix
-python scripts/benchmark_performance.py --mode-duration-sec 1.5 --realistic-vision
-python scripts/hardware_bench_verify.py --hil-loopback
-python scripts/verify_sensor_fusion.py
-python scripts/explain_flight_decisions.py --db storage/logs/gokay_demo_run.db --replay-verify
 ```
 
-Raspberry Pi 4 / 5 üzerinde donanım sıcaklığı, `vcgencmd get_throttled` ve 5/30/50 Hz kaynak ölçümü için:
+---
 
-```bash
-bash scripts/run_rpi_benchmark.sh
-```
+## 📊 Performans Hedefleri & Yol Haritası (Issue Durumu)
 
-Fiziksel Pixhawk 6C / sensör düzeneği bağlandığında masaüstü kabul raporu üretmek için:
+Aşağıdaki Raspberry Pi 4 metrikleri mimari **kabul hedefleridir**; gerçek RPi 4 donanımı üzerindeki saha/tezgah doğrulamaları açık olan **#19** numaralı Issue kapsamında ölçülecektir:
 
-```bash
-python scripts/hardware_bench_verify.py --port auto --duration-sec 5.0 --test-cable-pull --report-out storage/logs/physical_bench_report.md
-```
+| Bileşen / Ölçüt | Mimari Hedef | Doğrulama Durumu |
+|---|---|---|
+| **Uçuş Kontrol Döngüsü (`FlightCore`)** | 50–100 Hz | SITL ve masaüstü CTest (`20/20`) doğrulandı; RPi 4 ölçümü **#19** (Açık) |
+| **Güvenlik Daemon'u (`gokay_safetyd`)** | 200 Hz, sıfır heap, `/dev/watchdog` | Masaüstü CTest ve ELF sembol denetimi doğrulandı; RPi 4 ölçümü **#19** (Açık) |
+| **Görüntü İşleme / Çıkarım** | 25–30 FPS kamera hattı / YOLO çıkarım hedefi `<= 100 ms` | RPi 4 + IMX708 + NCNN benchmark'ı **#19** (Açık) |
+| **Isı ve Kısıtlama (Throttling)** | Sistem sıcaklığı `< 75 °C`, benchmark sırasında `0x0` | RPi 4 benchmark'ı **#19** (Açık) |
+
+### Geliştirme & Denetim Issue Özeti
+
+- **Tamamlananlar (`#1–#18`):** Native C11/C++20 geçişi, Hibrit SHM/ZeroMQ sözleşmesi, `gokay_safetyd`, `FlightCore`, `GcsGateway`, `aikamera`/`GokayNavControl` senkronizasyonu ve Gazebo SITL entegrasyonu tamamlanıp **PR #28** ile `main` dalına birleştirilmiştir (`v2.0.0`).
+- **Donanım & Dokümantasyon (`#19–#20`):** RPi 4 gerçek donanım benchmark'ı (`#19`) ve dokümantasyon/bağlantı uyumu (`#20`) açıktır.
+- **`v2.1` Sertleştirme İşleri (`#21–#27`):** `systemd` için 5 bağımsız native ikili (`#21`), MAVLink `typemask` düzeltmesi (`#22`), geçici arızalarda `EmergencyHold` kurtarma (`#23`), `GOKAY_BUILD_RPI_HW` CMake kapısı (`#24`), QEMU ARM64 CI hattı (`#25`), repo hijyeni ve `.pyc`/`.db` temizliği (`#26`), YKİ/VDS/RF haberleşme güvenliği (`#27`).
 
 ---
 
 ## 📚 Dokümantasyon
 
-Detaylı teknik belgeler `docs/` dizininde yer almaktadır:
+Tüm mimari belgeler, sözleşmeler ve test raporları `docs/` dizinindedir:
+
+### v2.0.0 Native Mimari & Tasarım Belgeleri
+- 🏗️ [Native C/C++ Geçiş Rehberi](../docs/NATIVE_GECIS_REHBERI.md)
+- 🔌 [Hibrit IPC Sözleşmesi (POSIX SHM + ZeroMQ)](../docs/IPC_CONTRACT.md)
+- 🧭 [Mimari Karar Kayıtları (ADR)](../docs/ARCHITECTURE_DECISIONS.md)
+- 🔒 [Saf C11 Safety Daemon Tasarımı (`gokay_safetyd`)](../docs/SAFETY_C_DAEMON_DESIGN.md)
+- 🔍 [Swarm Mimari İnceleme Raporu](../docs/SWARM_REVIEW_REPORT.md)
+- 📋 [Issue Senkronizasyon Önerileri](../docs/ISSUE_SYNC_PROPOSALS.md)
+
+### Sistem, Güvenlik, Donanım & Test Rehberleri
 - 📖 [Mimari ve Dizin Yapısı](../docs/MIMARI_VE_DIZIN_YAPISI.md)
-- 🧠 [Görev Otonomisi, Modüler Mimari ve Bağımsız Güvenlik Amiri](../docs/GOREV_OTONOMISI_VE_GUVENLIK_MIMARISI.md)
-- 📊 [Performans, Frekans (5/30/50 Hz) ve Kaynak Kullanımı Ölçümü](../docs/PERFORMANS_VE_KAYNAK_OLCUMU.md)
-- 🔌 [Gerçek Donanım Doğrulama ve Masaüstü Kabul Rehberi](../docs/GERCEK_DONANIM_DOGRULAMA_REHBERI.md)
-- 🧭 [Çoklu Sensör Füzyonu, Saat Kayması ve Kalibrasyon Doğrulama Raporu](../docs/SENSOR_FUZYONU_DOGRULAMA_RAPORU.md)
+- 🧠 [Görev Otonomisi ve Güvenlik Mimarisi](../docs/GOREV_OTONOMISI_VE_GUVENLIK_MIMARISI.md)
+- 🧩 [Modüler Sistem Mimarisi (`MODE1`/`MODE2`/`MODE3`)](../docs/MODULER_SISTEM_MIMARISI.md)
+- 📊 [Performans ve Kaynak Kullanımı Ölçümü](../docs/PERFORMANS_VE_KAYNAK_OLCUMU.md)
+- 🛠️ [Gerçek Donanım Doğrulama Rehberi](../docs/GERCEK_DONANIM_DOGRULAMA_REHBERI.md)
+- 🛰️ [Çoklu Sensör Füzyonu Doğrulama Raporu](../docs/SENSOR_FUZYONU_DOGRULAMA_RAPORU.md)
 - 🛡️ [Hata Enjeksiyonu Doğrulama Matrisi (FI-01..FI-10)](../docs/HATA_ENJEKSIYONU_MATRISI.md)
-- ⚙️ [ArduPilot Son Güvenlik Katmanı (Failsafe) Parametreleri](../docs/ARDUPILOT_FAILSAFE_PARAMETRELERI.md)
+- ⚙️ [ArduPilot Failsafe Parametreleri](../docs/ARDUPILOT_FAILSAFE_PARAMETRELERI.md)
 - 🛫 [5 Aşamalı Gerçek Saha Test Planı](../docs/SAHA_TEST_PLANI.md)
-- 🚙 [İKA Alt Sistemi Gereksinimleri ve Mimari İskelet](../docs/IKA_GEREKSINIMLERI.md)
-- 📋 [TEKNOFEST Şartname Uyum Tablosu](../docs/SARTNAME_UYUM_TABLOSU.md)
-- 🔒 [Safety C Daemon ve Güvenlik Tasarımı](../docs/SAFETY_C_DAEMON_DESIGN.md)
+- 🚙 [İKA Alt Sistemi Gereksinimleri](../docs/IKA_GEREKSINIMLERI.md)
+- ✅ [TEKNOFEST Şartname Uyum Tablosu](../docs/SARTNAME_UYUM_TABLOSU.md)
 - 📄 [GÖKAY İHA Yazılım ve Algoritma Rehberi (PDF)](../docs/GOKAY_IHA_Yazilim_ve_Algoritma_Rehberi.pdf)
 
 ---
