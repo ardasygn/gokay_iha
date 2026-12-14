@@ -118,6 +118,7 @@ set(GOKAY_ZMQ_FOUND FALSE)
 set(GOKAY_SQLITE3_FOUND FALSE)
 set(GOKAY_OPENCV_ARUCO_FOUND FALSE)
 set(GOKAY_GSTREAMER_FOUND FALSE)
+set(GOKAY_NCNN_FOUND FALSE)
 if(NOT CMAKE_CROSSCOMPILING OR GOKAY_RPI_SYSROOT)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
@@ -162,6 +163,13 @@ if(NOT CMAKE_CROSSCOMPILING OR GOKAY_RPI_SYSROOT)
             set(GOKAY_SQLITE3_FOUND TRUE)
         endif()
     endif()
+    if(NOT GOKAY_NCNN_FOUND)
+        find_path(GOKAY_NCNN_INCLUDE_DIR NAMES ncnn/net.h)
+        find_library(GOKAY_NCNN_LIBRARY NAMES ncnn)
+        if(GOKAY_NCNN_INCLUDE_DIR AND GOKAY_NCNN_LIBRARY)
+            set(GOKAY_NCNN_FOUND TRUE)
+        endif()
+    endif()
 endif()
 
 # ==============================================================================
@@ -189,6 +197,10 @@ add_library(gokay_cpp_core STATIC
     cpp/src/algorithms/pilot_override.cpp
     cpp/src/vision/camera_capture.cpp
     cpp/src/vision/aruco_detector.cpp
+    cpp/src/vision/ncnn_yolo.cpp
+    cpp/src/vision/kalman_iou_tracker.cpp
+    cpp/src/vision/target_verifier.cpp
+    cpp/src/video/rtsp_streamer.cpp
     cpp/src/storage/blackbox_sqlite.cpp
     cpp/src/sensors/nfc_scanner.cpp
     cpp/src/sensors/rangefinder_uart.cpp
@@ -254,6 +266,14 @@ if(GOKAY_GSTREAMER_FOUND)
     target_link_libraries(gokay_cpp_core PRIVATE PkgConfig::GSTREAMER)
 else()
     target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_GSTREAMER=0)
+endif()
+
+if(GOKAY_NCNN_FOUND)
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_NCNN=1)
+    target_include_directories(gokay_cpp_core SYSTEM PRIVATE "${GOKAY_NCNN_INCLUDE_DIR}")
+    target_link_libraries(gokay_cpp_core PRIVATE "${GOKAY_NCNN_LIBRARY}")
+else()
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_NCNN=0)
 endif()
 
 set_target_properties(gokay_cpp_core PROPERTIES
@@ -365,5 +385,7 @@ if(GOKAY_BUILD_TESTS)
     gokay_add_gtest(test_flight_core cpp/tests/test_flight_core.cpp)
     gokay_add_gtest(test_autonomy_algorithms cpp/tests/test_autonomy_algorithms.cpp)
     gokay_add_gtest(test_camera_aruco cpp/tests/test_camera_aruco.cpp)
+    gokay_add_gtest(test_vision_tracker_ncnn cpp/tests/test_vision_tracker_ncnn.cpp)
+    gokay_add_gtest(test_rtsp_streamer cpp/tests/test_rtsp_streamer.cpp)
     gokay_add_gtest(test_storage_gcs_rf cpp/tests/test_storage_gcs_rf.cpp)
 endif()

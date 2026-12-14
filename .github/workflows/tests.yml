@@ -49,10 +49,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build libgtest-dev binutils libzmq3-dev pkg-config libsqlite3-dev libopencv-dev libopencv-contrib-dev
 
-      - name: Verify zero forbidden legacy payload symbols in c/ and cpp/
+      - name: Verify zero forbidden legacy and legacy-subprocess symbols in c/ and cpp/
         run: |
           if grep -riE '\b(ika|release_ika|wgm46[a-z0-9_-]*)\b' c/ cpp/; then
             echo "ERROR: Forbidden legacy symbol found in c/ or cpp/"
+            exit 1
+          fi
+          if grep -riE '\bwsl\b' c/ cpp/; then
+            echo "ERROR: Forbidden legacy subprocess invocation found in c/ or cpp/"
             exit 1
           fi
 
