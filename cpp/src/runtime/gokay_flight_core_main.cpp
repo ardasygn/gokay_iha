@@ -75,6 +75,7 @@ gokay::FlightCoreShmConfig make_shm_config(const std::string& prefix) {
         cfg.shm_vision_target = p + "vision_target";
         cfg.shm_module_id = p + "module_id";
         cfg.shm_mavlink_hb = p + "mavlink_hb";
+        cfg.shm_battery_status = p + "sns_battery";
     }
     return cfg;
 }

@@ -50,7 +50,7 @@ struct CamdCliArgs {
 
 void print_usage() {
     std::cout << "Usage: gokay_camd [OPTIONS]\n"
-              << "  --source MODE          libcamera|testsrc|file (default: libcamera)\n"
+              << "  --source MODE          libcamera|usb|testsrc|file (default: libcamera)\n"
               << "  --video-file PATH      Video file path when --source file\n"
               << "  --shm-socket PATH      SHM socket path for Branch 2 (default: /run/gokay/cam_shm.sock)\n"
               << "  --width PX             Capture width (default: 1280)\n"
@@ -72,6 +72,8 @@ std::string required_source_element(gokay::CameraSourceMode mode) {
             return "filesrc";
         case gokay::CameraSourceMode::SyntheticMemory:
             return "";
+        case gokay::CameraSourceMode::UsbV4l2:
+            return "v4l2src";
     }
     return "libcamerasrc";
 }
@@ -130,6 +132,8 @@ int main(int argc, char** argv) {
                 args.source_mode = gokay::CameraSourceMode::DesktopTestSrc;
             } else if (mode_sv == "file") {
                 args.source_mode = gokay::CameraSourceMode::VideoFile;
+            } else if (mode_sv == "usb" || mode_sv == "v4l2") {
+                args.source_mode = gokay::CameraSourceMode::UsbV4l2;
             } else {
                 args.source_mode = gokay::CameraSourceMode::RpiLibcamera;
             }

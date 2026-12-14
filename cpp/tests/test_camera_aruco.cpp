@@ -3,6 +3,24 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__SANITIZE_THREAD__)
+extern "C" const char* __tsan_default_suppressions();
+extern "C" const char* __tsan_default_suppressions() {
+    // Uninstrumented system GStreamer/GLib/GObject libraries use GLib mutexes/condvars
+    // invisible to TSan during internal streaming-thread buffer handoff and teardown.
+    return "called_from_lib:libgstreamer-1.0.so\n"
+           "called_from_lib:libgstbase-1.0.so\n"
+           "called_from_lib:libgstapp-1.0.so\n"
+           "called_from_lib:libgstvideo-1.0.so\n"
+           "called_from_lib:libgstvideotestsrc.so\n"
+           "called_from_lib:libgstcoreelements.so\n"
+           "called_from_lib:libgstvideoconvert.so\n"
+           "called_from_lib:libglib-2.0.so\n"
+           "called_from_lib:libgobject-2.0.so\n"
+           "race:copy_gst_mapped_frame\n";
+}
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>

@@ -47,6 +47,7 @@ std::string_view base_channel_name(ChannelId channel) noexcept {
         case ChannelId::ModuleIdentity: return "gokay_module_id";
         case ChannelId::CameraFrames: return "gokay_cam_shm";
         case ChannelId::MavlinkHeartbeat: return "gokay_mavlink_hb";
+        case ChannelId::BatteryStatus: return "gokay_sns_battery";
     }
     return "gokay_unknown";
 }
@@ -406,6 +407,8 @@ template class ShmTripleWriter<ModuleIdentity>;
 template class ShmTripleReader<ModuleIdentity>;
 template class ShmTripleWriter<MavlinkHeartbeat>;
 template class ShmTripleReader<MavlinkHeartbeat>;
+template class ShmTripleWriter<BatteryStatus>;
+template class ShmTripleReader<BatteryStatus>;
 
 template class ShmRingWriter<FlightCommand>;
 template class ShmRingReader<FlightCommand>;

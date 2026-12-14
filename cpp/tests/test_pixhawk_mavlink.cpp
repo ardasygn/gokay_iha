@@ -1,3 +1,4 @@
+#include "gokay/flight_core.hpp"
 #include "gokay/mavlink_bridge.hpp"
 
 #include <gtest/gtest.h>
@@ -31,6 +32,7 @@ BridgeShmConfig make_bridge_shm_cfg(const std::string& tag) {
     c.shm_sensor_radar = tag + "_radar";
     c.shm_sensor_motors = tag + "_motors";
     c.shm_sensor_lidar = tag + "_lidar";
+    c.shm_battery_status = tag + "_battery";
     return c;
 }
 
@@ -42,6 +44,7 @@ void cleanup_bridge_shm(const BridgeShmConfig& c) {
     unlink_shm_object(c.shm_sensor_radar);
     unlink_shm_object(c.shm_sensor_motors);
     unlink_shm_object(c.shm_sensor_lidar);
+    unlink_shm_object(c.shm_battery_status);
 }
 
 TEST(PixhawkMavlinkTest, UdpSitlLoopbackTelemetryTimesyncAndModeTransitions) {
@@ -540,6 +543,102 @@ TEST(PixhawkMavlinkTest, BatteryCallbackOpticalFlowRadAndDefaultOpenShmNoSensorC
     bridge.close(true);
     standalone_radar_w.close(true);
     cleanup_bridge_shm(shm_cfg);
+}
+
+TEST(PixhawkMavlinkTest, EndToEndBatteryShm0x0DToFlightCoreFaultMonitor) {
+    const std::string tag = unique_shm("mav_bat_e2e");
+    const auto br_shm = make_bridge_shm_cfg(tag);
+    cleanup_bridge_shm(br_shm);
+
+    FlightCoreShmConfig fc_shm{};
+    fc_shm.shm_safety_state = tag + "_fc_safety_state";
+    fc_shm.shm_safety_status = tag + "_fc_safety_status";
+    fc_shm.shm_final_cmd = br_shm.shm_final_cmd;
+    fc_shm.shm_sensor_gps = br_shm.shm_sensor_gps;
+    fc_shm.shm_sensor_radar = br_shm.shm_sensor_radar;
+    fc_shm.shm_sensor_motors = br_shm.shm_sensor_motors;
+    fc_shm.shm_sensor_lidar = br_shm.shm_sensor_lidar;
+    fc_shm.shm_vision_target = tag + "_fc_vision";
+    fc_shm.shm_module_id = tag + "_fc_mod";
+    fc_shm.shm_mavlink_hb = br_shm.shm_mavlink_hb;
+    fc_shm.shm_battery_status = br_shm.shm_battery_status;
+    unlink_shm_object(fc_shm.shm_safety_state);
+    unlink_shm_object(fc_shm.shm_safety_status);
+    unlink_shm_object(fc_shm.shm_vision_target);
+    unlink_shm_object(fc_shm.shm_module_id);
+
+    const int ap_fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ASSERT_GE(ap_fd, 0);
+
+    PixhawkMavlinkBridge bridge;
+    ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", 19997U));
+    // Dedicated 0x0D battery writer works even when create_sensor_writers == false
+    ASSERT_TRUE(bridge.open_shm(br_shm, false, true));
+    EXPECT_FALSE(bridge.owns_sensor_writers());
+    EXPECT_TRUE(bridge.owns_battery_writer());
+
+    FlightCoreConfig fc_cfg{};
+    fc_cfg.require_safetyd_link = false;
+    fc_cfg.require_mavlink_link = false;
+    FlightCore core(fc_cfg);
+    ASSERT_TRUE(core.open_shm(fc_shm));
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(bridge.local_udp_port());
+
+    auto send_frame = [&](const uint8_t* data, std::size_t len) {
+        ASSERT_EQ(::sendto(ap_fd, data, len, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)),
+                  static_cast<ssize_t>(len));
+    };
+
+    uint64_t t_ns = 100'000'000'000ULL;
+    uint8_t buf[GOKAY_MAV_MAX_FRAME_LEN];
+
+    // 1. Nominal 12S SYS_STATUS -> SHM 0x0D -> FlightCore::step() -> Nominal FaultMonitor
+    gokay_mav_sys_status_t sys{};
+    sys.voltage_mv = 46800U;   // 46.8 V (3.90 V/cell)
+    sys.current_ca = 4500;     // 45.0 A
+    sys.battery_remaining = 80;
+    std::size_t flen = gokay_mavlink_encode_sys_status(buf, sizeof(buf), 1U, 1U, 1U, &sys);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(t_ns), 1U);
+    EXPECT_EQ(bridge.last_battery_slot().voltage_mv, 46800U);
+    EXPECT_EQ(bridge.last_battery_slot().valid, 1U);
+
+    const auto res_nom = core.step(t_ns + 10'000'000ULL);
+    EXPECT_TRUE(res_nom.battery_ok);
+    EXPECT_FALSE(res_nom.battery_stale);
+    EXPECT_EQ(core.fault_monitor().battery_state(), BatteryHealthState::Nominal);
+
+    // 2. Critical low-voltage + high PDB temp BATTERY_STATUS -> SHM 0x0D -> FaultMonitor::Critical
+    t_ns += 50'000'000ULL;
+    gokay_mav_battery_status_t batt{};
+    batt.voltages_mv[0] = 40800U;  // 40.8 V (< 41.4 V critical threshold)
+    batt.current_battery_ca = 8500;
+    batt.battery_remaining = 8;
+    batt.temperature_cdeg = 8500;  // 85.0 C (> 80 C max PDB temp)
+    flen = gokay_mavlink_encode_battery_status(buf, sizeof(buf), 1U, 1U, 2U, &batt);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(t_ns), 1U);
+    EXPECT_EQ(bridge.last_battery_slot().voltage_mv, 40800U);
+    EXPECT_EQ(bridge.last_battery_slot().pdb_temp_cdeg, 8500);
+
+    const auto res_crit = core.step(t_ns + 10'000'000ULL);
+    EXPECT_FALSE(res_crit.battery_ok);
+    EXPECT_EQ(core.fault_monitor().battery_state(), BatteryHealthState::Critical);
+
+    ::close(ap_fd);
+    core.close(true);
+    bridge.close(true);
+    cleanup_bridge_shm(br_shm);
+    unlink_shm_object(fc_shm.shm_safety_state);
+    unlink_shm_object(fc_shm.shm_safety_status);
+    unlink_shm_object(fc_shm.shm_vision_target);
+    unlink_shm_object(fc_shm.shm_module_id);
 }
 
 }  // namespace

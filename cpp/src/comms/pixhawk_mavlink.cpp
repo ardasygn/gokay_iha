@@ -201,7 +201,9 @@ void PixhawkMavlinkBridge::set_udp_peer(std::string_view peer_ip, uint16_t peer_
     }
 }
 
-bool PixhawkMavlinkBridge::open_shm(const BridgeShmConfig& shm_cfg, bool create_sensor_writers) {
+bool PixhawkMavlinkBridge::open_shm(const BridgeShmConfig& shm_cfg,
+                                    bool create_sensor_writers,
+                                    bool create_battery_writer) {
     if (shm_opened_) {
         hb_writer_.close(false);
         if (owns_sensor_writers_) {
@@ -210,17 +212,24 @@ bool PixhawkMavlinkBridge::open_shm(const BridgeShmConfig& shm_cfg, bool create_
             motors_writer_.close(false);
             lidar_writer_.close(false);
         }
+        if (owns_battery_writer_) {
+            battery_writer_.close(false);
+        }
         cmd_reader_.close();
         override_reader_.close();
         shm_opened_ = false;
         owns_sensor_writers_ = false;
+        owns_battery_writer_ = false;
     }
 
     shm_cfg_ = shm_cfg;
     owns_sensor_writers_ = create_sensor_writers;
+    const bool want_battery_writer = create_sensor_writers || create_battery_writer;
+    owns_battery_writer_ = want_battery_writer;
 
     if (!hb_writer_.open(shm_cfg_.shm_mavlink_hb, ChannelId::MavlinkHeartbeat)) {
         owns_sensor_writers_ = false;
+        owns_battery_writer_ = false;
         return false;
     }
 
@@ -235,6 +244,22 @@ bool PixhawkMavlinkBridge::open_shm(const BridgeShmConfig& shm_cfg, bool create_
             lidar_writer_.close(false);
             hb_writer_.close(false);
             owns_sensor_writers_ = false;
+            owns_battery_writer_ = false;
+            return false;
+        }
+    }
+
+    if (want_battery_writer) {
+        if (!battery_writer_.open(shm_cfg_.shm_battery_status, ChannelId::BatteryStatus)) {
+            if (create_sensor_writers) {
+                gps_writer_.close(false);
+                radar_writer_.close(false);
+                motors_writer_.close(false);
+                lidar_writer_.close(false);
+            }
+            hb_writer_.close(false);
+            owns_sensor_writers_ = false;
+            owns_battery_writer_ = false;
             return false;
         }
     }
@@ -275,9 +300,14 @@ void PixhawkMavlinkBridge::close(bool unlink_owned_shm) noexcept {
             motors_writer_.close(unlink_owned_shm);
             lidar_writer_.close(unlink_owned_shm);
         }
+        if (owns_battery_writer_) {
+            battery_writer_.close(unlink_owned_shm);
+        }
         cmd_reader_.close();
         override_reader_.close();
         shm_opened_ = false;
+        owns_sensor_writers_ = false;
+        owns_battery_writer_ = false;
     }
 }
 
@@ -682,6 +712,7 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
                     last_battery_.valid = true;
                     const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
                     last_battery_.timestamp_ns = std::max(last_battery_.timestamp_ns, ts);
+                    publish_battery_shm(ts);
                     if (battery_cb_) {
                         battery_cb_(last_battery_);
                     }
@@ -725,6 +756,7 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
                     last_battery_.valid = true;
                     const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
                     last_battery_.timestamp_ns = std::max(last_battery_.timestamp_ns, ts);
+                    publish_battery_shm(ts);
                     if (battery_cb_) {
                         battery_cb_(last_battery_);
                     }
@@ -917,6 +949,40 @@ void PixhawkMavlinkBridge::publish_heartbeat_shm(uint64_t now_ns) {
     hb.self_failsafe_active = (self_failsafe_active_ || emergency_override_active_) ? 1U : 0U;
     stamp_slot_crc32(hb);
     (void)hb_writer_.publish(hb);
+}
+
+void PixhawkMavlinkBridge::publish_battery_shm(uint64_t now_ns) {
+    BatteryStatus slot{};
+    slot.seq = ++battery_seq_;
+    slot.timestamp_ns = now_ns;
+    slot.hw_timestamp_ns = last_battery_.timestamp_ns;
+    if (std::isfinite(last_battery_.voltage_v) && last_battery_.voltage_v > 0.0f) {
+        const long long mv = std::llround(static_cast<double>(last_battery_.voltage_v) * 1000.0);
+        slot.voltage_mv = static_cast<uint32_t>(std::clamp<long long>(mv, 0LL, 1000000LL));
+    }
+    if (std::isfinite(last_battery_.current_a)) {
+        const long long ma = std::llround(static_cast<double>(last_battery_.current_a) * 1000.0);
+        slot.current_ma = static_cast<int32_t>(std::clamp<long long>(ma, -1000000LL, 1000000LL));
+    }
+    if (std::isfinite(last_battery_.pdb_temp_c)) {
+        const long long cdeg = std::llround(static_cast<double>(last_battery_.pdb_temp_c) * 100.0);
+        slot.pdb_temp_cdeg = static_cast<int16_t>(std::clamp<long long>(cdeg, -32768LL, 32767LL));
+    }
+    if (std::isfinite(last_battery_.remaining_pct) &&
+        last_battery_.remaining_pct >= 0.0f &&
+        last_battery_.remaining_pct <= 100.0f) {
+        slot.remaining_pct = static_cast<uint8_t>(std::llround(last_battery_.remaining_pct));
+    } else {
+        slot.remaining_pct = 255U;
+    }
+    slot.cells_count = static_cast<uint8_t>(config::kBatteryCellCount);
+    slot.valid = (last_battery_.valid && slot.voltage_mv > 0U) ? 1U : 0U;
+    slot.source_is_simulated = is_udp_ ? 1U : 0U;
+    stamp_slot_crc32(slot);
+    last_battery_slot_ = slot;
+    if (shm_opened_ && battery_writer_.is_open()) {
+        (void)battery_writer_.publish(last_battery_slot_);
+    }
 }
 
 bool PixhawkMavlinkBridge::send_heartbeat(uint64_t /*now_ns*/) {

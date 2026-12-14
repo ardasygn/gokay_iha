@@ -10,15 +10,6 @@
 
 namespace gokay {
 
-template <>
-uint32_t ShmTripleWriter<gokay_battery_status_t>::current_pid() noexcept {
-#ifdef __unix__
-    return static_cast<uint32_t>(::getpid());
-#else
-    return 0U;
-#endif
-}
-
 bool apply_flight_core_rt_hardening(int core_id, int fifo_prio) noexcept {
     const auto mem_res = lock_memory_and_prefault(65536U);
     bool ok = mem_res.stack_prefaulted;
@@ -80,8 +71,7 @@ bool FlightCore::open_shm(const FlightCoreShmConfig& shm_cfg) {
     (void)vision_reader_.open(shm_cfg_.shm_vision_target, ChannelId::VisionTarget);
     (void)module_id_reader_.open(shm_cfg_.shm_module_id, ChannelId::ModuleIdentity);
     (void)mavlink_hb_reader_.open(shm_cfg_.shm_mavlink_hb, ChannelId::MavlinkHeartbeat);
-    (void)battery_reader_.open(shm_cfg_.shm_battery_status,
-                               static_cast<ChannelId>(GOKAY_SHM_BATTERY_STATUS));
+    (void)battery_reader_.open(shm_cfg_.shm_battery_status, ChannelId::BatteryStatus);
 
     last_open_attempt_ns_.fill(0ULL);
     shm_open_retry_attempts_ = 0ULL;
@@ -227,8 +217,7 @@ void FlightCore::poll_shm_inputs(uint64_t now_ns) noexcept {
     }
 
     // Optional 0x0D SHM_BATTERY_STATUS consumer (rate-limited open retry)
-    try_open_rate_limited(battery_reader_, 8U, shm_cfg_.shm_battery_status,
-                          static_cast<ChannelId>(GOKAY_SHM_BATTERY_STATUS));
+    try_open_rate_limited(battery_reader_, 8U, shm_cfg_.shm_battery_status, ChannelId::BatteryStatus);
     if (battery_reader_.is_open()) {
         gokay_battery_status_t bat_slot{};
         const ShmReadStatus st = battery_reader_.read(bat_slot, 0ULL, now_ns, true);

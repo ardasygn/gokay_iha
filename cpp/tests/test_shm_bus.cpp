@@ -470,9 +470,15 @@ TEST(ShmBusTest, SingleWriterOwnershipTripleAndRingBlocksSecondWriterWithoutWipi
                 (void)child_writer.publish(gps);
             }
             const uint8_t flag = ok ? 1U : 0U;
-            (void)::write(ready_pipe[1], &flag, 1);
+            if (::write(ready_pipe[1], &flag, 1) != 1) {
+                child_writer.close(false);
+                ::close(ready_pipe[1]);
+                ::close(exit_pipe[0]);
+                ::_exit(2);
+            }
             uint8_t done = 0U;
-            (void)::read(exit_pipe[0], &done, 1);
+            const ssize_t rn = ::read(exit_pipe[0], &done, 1);
+            (void)rn;
             child_writer.close(false);
             ::close(ready_pipe[1]);
             ::close(exit_pipe[0]);
@@ -502,7 +508,7 @@ TEST(ShmBusTest, SingleWriterOwnershipTripleAndRingBlocksSecondWriterWithoutWipi
 
         // Release child process and verify parent can now acquire ownership cleanly
         const uint8_t go = 1U;
-        (void)::write(exit_pipe[1], &go, 1);
+        ASSERT_EQ(::write(exit_pipe[1], &go, 1), 1);
         ::close(ready_pipe[0]);
         ::close(exit_pipe[1]);
         int wstatus = 0;

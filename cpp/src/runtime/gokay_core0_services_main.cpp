@@ -256,12 +256,14 @@ int main(int argc, char** argv) {
     const std::string mot_shm = shm_name(gokay::config::kShmSensorMotors, "sns_motors");
     const std::string hb_shm = shm_name(gokay::config::kShmMavlinkHeartbeat, "mavlink_hb");
     const std::string ss_shm = shm_name(gokay::config::kShmSafetyState, "safety_state");
+    const std::string bat_shm = shm_name(gokay::config::kShmBatteryStatus, "sns_battery");
 
     gokay::ShmTripleReader<gokay::GpsRtk> gps_r;
     gokay::ShmTripleReader<gokay::RadarAlt> rad_r;
     gokay::ShmTripleReader<gokay::MotorImu> mot_r;
     gokay::ShmTripleReader<gokay::MavlinkHeartbeat> hb_r;
     gokay::ShmTripleReader<gokay::SafetyState> ss_r;
+    gokay::ShmTripleReader<gokay::BatteryStatus> bat_r;
 
     std::cout << "gokay_core0_services: active (gcs=" << args.gcs_bind_ip << ":" << gcs.bound_port()
               << ", rf_open=" << (rf.is_open() ? 1 : 0)
@@ -276,6 +278,7 @@ int main(int argc, char** argv) {
     gokay::MotorImu last_mot{};
     gokay::MavlinkHeartbeat last_hb{};
     gokay::SafetyState last_ss{};
+    gokay::BatteryStatus last_bat{};
 
     while (!g_stop_requested.load(std::memory_order_acquire)) {
         (void)loop_timer.wait_next();
@@ -297,6 +300,9 @@ int main(int argc, char** argv) {
         }
         if (!ss_r.is_open()) {
             (void)ss_r.open(ss_shm, gokay::ChannelId::SafetyState);
+        }
+        if (!bat_r.is_open()) {
+            (void)bat_r.open(bat_shm, gokay::ChannelId::BatteryStatus);
         }
 
         if (gps_r.is_open()) {
@@ -327,6 +333,12 @@ int main(int argc, char** argv) {
             gokay::SafetyState tmp{};
             if (ss_r.read(tmp, 1'000'000'000ULL, now_ns, false) == gokay::ShmReadStatus::Ok) {
                 last_ss = tmp;
+            }
+        }
+        if (bat_r.is_open()) {
+            gokay::BatteryStatus tmp{};
+            if (bat_r.read(tmp, 2'000'000'000ULL, now_ns, false) == gokay::ShmReadStatus::Ok) {
+                last_bat = tmp;
             }
         }
 
@@ -372,8 +384,13 @@ int main(int argc, char** argv) {
             snap.heading_deg = static_cast<int16_t>(last_mot.yaw_cdeg / 100U);
             snap.heading_cdeg = last_mot.yaw_cdeg;
             snap.throttle_pct = last_mot.throttle_cpct / 100U;
-            snap.battery_mv = 0U;
-            snap.battery_remaining_pct = -1;
+            snap.battery_mv = (last_bat.valid != 0U)
+                                  ? static_cast<uint16_t>(std::min<uint32_t>(last_bat.voltage_mv, 65534U))
+                                  : 0U;
+            snap.battery_remaining_pct =
+                (last_bat.valid != 0U && last_bat.remaining_pct <= 100U)
+                    ? static_cast<int8_t>(last_bat.remaining_pct)
+                    : -1;
             snap.armed = (last_hb.autopilot_armed != 0U) || (last_ss.is_armed != 0U);
             snap.custom_mode = last_hb.autopilot_custom_mode;
             snap.phase = static_cast<gokay::MissionPhase>(last_ss.mission_phase);
@@ -407,6 +424,7 @@ int main(int argc, char** argv) {
     mot_r.close();
     hb_r.close();
     ss_r.close();
+    bat_r.close();
     std::cout << "gokay_core0_services: shutting down cleanly (gcs_tx=" << gcs.tx_packet_count()
               << ", gcs_rx=" << gcs.rx_command_count() << ", rf_tx=" << rf.tx_packet_count()
               << ")\n";

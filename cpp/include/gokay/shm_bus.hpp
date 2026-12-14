@@ -133,12 +133,13 @@ public:
         writer_idx_ = 1U;
     }
 
-    bool publish(SlotT slot) noexcept {
+    bool publish(const SlotT& slot) noexcept {
         if (!mapping_.is_open()) {
             return false;
         }
-        stamp_slot_crc32(slot);
-        return publish_raw(slot);
+        SlotT copy = slot;
+        stamp_slot_crc32(copy);
+        return publish_raw(copy);
     }
 
     /** Publishes `slot` without recomputing `slot.crc32` (for fault-injection tests). */
@@ -302,9 +303,10 @@ public:
         capacity_ = 0U;
     }
 
-    bool push(SlotT slot) noexcept {
-        stamp_slot_crc32(slot);
-        return push_raw(slot);
+    bool push(const SlotT& slot) noexcept {
+        SlotT copy = slot;
+        stamp_slot_crc32(copy);
+        return push_raw(copy);
     }
 
     bool push_raw(const SlotT& slot) noexcept {

@@ -21,6 +21,26 @@ namespace gokay {
 namespace {
 
 #if defined(GOKAY_HAS_GSTREAMER_APP) && GOKAY_HAS_GSTREAMER_APP
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+void copy_gst_mapped_frame(uint8_t* dst,
+                           const uint8_t* src,
+                           int height,
+                           std::size_t row_bytes,
+                           std::size_t stride_bytes,
+                           std::size_t tight_bytes) noexcept {
+    if (stride_bytes == row_bytes) {
+        std::memcpy(dst, src, tight_bytes);
+    } else {
+        for (int r = 0; r < height; ++r) {
+            std::memcpy(dst + static_cast<std::size_t>(r) * row_bytes,
+                        src + static_cast<std::size_t>(r) * stride_bytes,
+                        row_bytes);
+        }
+    }
+}
+
 int channels_for_format(const char* fmt) noexcept {
     if (fmt == nullptr) {
         return 3;
@@ -507,16 +527,8 @@ void CameraTeePipeline::capture_worker() {
                     frame->stride_bytes = static_cast<int>(stride_bytes);
                     frame->pixel_format = std::move(pixel_format);
                     frame->data.resize(tight_bytes);
-                    if (stride_bytes == row_bytes) {
-                        std::memcpy(frame->data.data(), map.data, tight_bytes);
-                    } else {
-                        for (int r = 0; r < height; ++r) {
-                            std::memcpy(
-                                frame->data.data() + static_cast<std::size_t>(r) * row_bytes,
-                                map.data + static_cast<std::size_t>(r) * stride_bytes,
-                                row_bytes);
-                        }
-                    }
+                    copy_gst_mapped_frame(
+                        frame->data.data(), map.data, height, row_bytes, stride_bytes, tight_bytes);
                 }
                 gst_buffer_unmap(buf, &map);
             }
@@ -524,11 +536,11 @@ void CameraTeePipeline::capture_worker() {
 
         gst_sample_unref(sample);
 
-        if (frame) {
+        if (frame && running_.load(std::memory_order_acquire)) {
             last_rx_ns = rx_ts_ns;
             source_connected_.store(true, std::memory_order_release);
             (void)push_frame(std::move(frame));
-        } else {
+        } else if (!frame) {
             capture_errors_.fetch_add(1ULL, std::memory_order_relaxed);
         }
     }
@@ -560,13 +572,6 @@ void CameraTeePipeline::stop() noexcept {
     const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
     source_connected_.store(false, std::memory_order_release);
 
-#if defined(GOKAY_HAS_GSTREAMER_APP) && GOKAY_HAS_GSTREAMER_APP
-    if (gst_ && gst_->pipeline != nullptr) {
-        (void)gst_element_send_event(gst_->pipeline, gst_event_new_eos());
-        (void)gst_element_set_state(gst_->pipeline, GST_STATE_NULL);
-    }
-#endif
-
     if (capture_thread_.joinable()) {
         capture_thread_.join();
     }
@@ -574,6 +579,7 @@ void CameraTeePipeline::stop() noexcept {
 #if defined(GOKAY_HAS_GSTREAMER_APP) && GOKAY_HAS_GSTREAMER_APP
     teardown_gstreamer();
 #endif
+    source_connected_.store(false, std::memory_order_release);
 
     if (!was_running) {
         return;

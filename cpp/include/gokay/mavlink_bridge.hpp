@@ -62,6 +62,7 @@ struct BridgeShmConfig {
     std::string shm_sensor_radar{std::string(config::kShmSensorRadar)};
     std::string shm_sensor_motors{std::string(config::kShmSensorMotors)};
     std::string shm_sensor_lidar{std::string(config::kShmSensorLidar)};
+    std::string shm_battery_status{std::string(config::kShmBatteryStatus)};
 };
 
 struct MavlinkBridgeConfig {
@@ -115,9 +116,13 @@ public:
      * Attaches POSIX SHM channels (0x0C heartbeat writer; 0x03, 0x04 lazy/existing readers).
      * `create_sensor_writers` defaults to FALSE to avoid single-writer SHM collisions with
      * standalone sensor drivers (0x05..0x08). Pass `true` only when MAVLink is the exclusive
-     * producer for those sensor channels.
+     * producer for those sensor channels (also enables 0x0D battery writer).
+     * Pass `create_battery_writer = true` to own 0x0D SHM_BATTERY_STATUS even when standalone
+     * drivers own 0x05..0x08.
      */
-    bool open_shm(const BridgeShmConfig& shm_cfg, bool create_sensor_writers = false);
+    bool open_shm(const BridgeShmConfig& shm_cfg,
+                  bool create_sensor_writers = false,
+                  bool create_battery_writer = false);
 
     void close(bool unlink_owned_shm = false) noexcept;
 
@@ -162,6 +167,7 @@ public:
     [[nodiscard]] bool is_transport_open() const noexcept { return fd_ >= 0; }
     [[nodiscard]] bool uart_lock_held() const noexcept { return uart_lock_held_; }
     [[nodiscard]] bool owns_sensor_writers() const noexcept { return owns_sensor_writers_; }
+    [[nodiscard]] bool owns_battery_writer() const noexcept { return owns_battery_writer_; }
     [[nodiscard]] uint16_t local_udp_port() const noexcept { return local_udp_port_; }
     [[nodiscard]] int last_errno() const noexcept { return last_errno_; }
 
@@ -199,6 +205,9 @@ public:
     [[nodiscard]] const RadarAlt& last_radar_slot() const noexcept { return last_radar_slot_; }
     [[nodiscard]] const MotorImu& last_motor_slot() const noexcept { return last_motor_slot_; }
     [[nodiscard]] const LidarScan& last_lidar_slot() const noexcept { return last_lidar_slot_; }
+    [[nodiscard]] const BatteryStatus& last_battery_slot() const noexcept {
+        return last_battery_slot_;
+    }
 
     [[nodiscard]] int tx_raw_bytes_for_test(const uint8_t* data, std::size_t len) noexcept {
         return write_transport(data, len);
@@ -208,6 +217,7 @@ private:
     int write_transport(const uint8_t* data, std::size_t len) noexcept;
     void handle_decoded_message(const gokay_mavlink_msg_t& msg, uint64_t now_ns);
     void publish_heartbeat_shm(uint64_t now_ns);
+    void publish_battery_shm(uint64_t now_ns);
 
     MavlinkBridgeConfig cfg_;
     BridgeShmConfig shm_cfg_;
@@ -231,6 +241,7 @@ private:
     uint64_t motors_seq_{0ULL};
     uint64_t lidar_seq_{0ULL};
     uint64_t hb_shm_seq_{0ULL};
+    uint64_t battery_seq_{0ULL};
 
     bool pixhawk_connected_{false};
     bool autopilot_armed_{false};
@@ -282,10 +293,12 @@ private:
     RadarAlt last_radar_slot_{};
     MotorImu last_motor_slot_{};
     LidarScan last_lidar_slot_{};
+    BatteryStatus last_battery_slot_{};
 
     // POSIX SHM channels
     bool shm_opened_{false};
     bool owns_sensor_writers_{false};
+    bool owns_battery_writer_{false};
     ShmRingReader<FlightCommand> cmd_reader_;
     ShmRingReader<EmergencyOverride> override_reader_;
     ShmTripleWriter<MavlinkHeartbeat> hb_writer_;
@@ -293,6 +306,7 @@ private:
     ShmTripleWriter<RadarAlt> radar_writer_;
     ShmTripleWriter<MotorImu> motors_writer_;
     ShmTripleWriter<LidarScan> lidar_writer_;
+    ShmTripleWriter<BatteryStatus> battery_writer_;
 };
 
 }  // namespace gokay

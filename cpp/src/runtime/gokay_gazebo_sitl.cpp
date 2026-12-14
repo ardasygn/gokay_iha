@@ -380,6 +380,7 @@ int main(int argc, char** argv) {
     fc_shm.shm_vision_target = prefix + "vision";
     fc_shm.shm_module_id = prefix + "module_id";
     fc_shm.shm_mavlink_hb = prefix + "hb_fc";
+    fc_shm.shm_battery_status = prefix + "battery";
     const std::string ov_shm = prefix + "emg_override";
     const std::string sd_hb_shm = prefix + "hb_sd";
 
@@ -430,6 +431,7 @@ int main(int argc, char** argv) {
     std::snprintf(sd_cfg.shm_mavlink_hb, sizeof(sd_cfg.shm_mavlink_hb), "%s", sd_hb_shm.c_str());
     sd_cfg.enable_hw_watchdog = 0U;
     sd_cfg.enable_uart_takeover = 0U;
+    sd_cfg.allow_sitl_no_hw_watchdog = 1U;
     gokay_safetyd_ctx_t sd_ctx{};
     if (gokay_safetyd_init(&sd_ctx, &sd_cfg) != 0) {
         std::fprintf(stderr, "[GOKAY-C++20] C11 gokay_safetyd baslatilamadi.\n");
@@ -452,6 +454,7 @@ int main(int argc, char** argv) {
     br_shm.shm_final_cmd = fc_shm.shm_final_cmd;
     br_shm.shm_emg_override = ov_shm;
     br_shm.shm_mavlink_hb = prefix + "hb_bridge";
+    br_shm.shm_battery_status = prefix + "battery";
     if (!bridge.open_shm(br_shm, false)) {
         std::fprintf(stderr, "[GOKAY-C++20] Bridge SHM baglantisi acilamadi.\n");
         gokay_safetyd_shutdown(&sd_ctx, 1);

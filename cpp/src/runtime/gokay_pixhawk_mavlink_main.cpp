@@ -47,6 +47,7 @@ struct MavlinkCliArgs {
     std::string udp_peer_ip{};
     uint16_t udp_peer_port{0U};
     bool create_sensor_writers{true};
+    bool create_battery_writer{true};
     bool apply_rt{true};
     bool self_check{false};
     std::string shm_prefix{};
@@ -63,6 +64,7 @@ gokay::BridgeShmConfig make_shm_config(const std::string& prefix) {
         cfg.shm_sensor_radar = p + "sns_radar";
         cfg.shm_sensor_motors = p + "sns_motors";
         cfg.shm_sensor_lidar = p + "sns_lidar";
+        cfg.shm_battery_status = p + "sns_battery";
     }
     return cfg;
 }
@@ -75,8 +77,9 @@ void print_usage() {
               << "  --udp-bind IP             UDP bind IP (default: 0.0.0.0)\n"
               << "  --udp-peer-ip IP          Optional initial UDP peer IP\n"
               << "  --udp-peer-port PORT      Optional initial UDP peer port\n"
-              << "  --create-sensor-writers   Create & own SHM sensor writers 0x05..0x08 (default)\n"
-              << "  --no-sensor-writers       Attach SHM without creating sensor writers\n"
+              << "  --create-sensor-writers   Create & own SHM sensor writers 0x05..0x08 + 0x0D (default)\n"
+              << "  --no-sensor-writers       Attach SHM without creating 0x05..0x08 writers (0x0D remains ON)\n"
+              << "  --no-battery-writer       Do not create 0x0D SHM_BATTERY_STATUS writer\n"
               << "  --shm-prefix PREFIX       Override POSIX SHM channel prefix\n"
               << "  --no-rt                   Skip Core 3 SCHED_FIFO 65 / mlockall hardening\n"
               << "  --self-check              Run non-destructive bridge & wire codec self-check\n"
@@ -102,7 +105,8 @@ int run_self_check() {
     const std::string sc_prefix =
         "/gokay_mav_sc_" + std::to_string(static_cast<long>(::getpid())) + "_";
     const auto shm_cfg = make_shm_config(sc_prefix);
-    const bool shm_ok = bridge.open_shm(shm_cfg, true);
+    const bool shm_ok = bridge.open_shm(shm_cfg, true, true);
+    const bool bat_ok = bridge.owns_battery_writer();
     if (shm_ok) {
         const uint64_t now_ns = gokay::monotonic_now_ns();
         (void)bridge.poll_telemetry(now_ns, 8U);
@@ -110,14 +114,15 @@ int run_self_check() {
     }
     bridge.close(true);
 
-    if (!obs_ok || !shm_ok || bound_port == 0U) {
+    if (!obs_ok || !shm_ok || !bat_ok || bound_port == 0U) {
         std::cerr << "gokay_pixhawk_mavlink --self-check FAILED (obs_ok=" << (obs_ok ? 1 : 0)
-                  << " shm_ok=" << (shm_ok ? 1 : 0) << " port=" << bound_port << ")\n";
+                  << " shm_ok=" << (shm_ok ? 1 : 0) << " bat_ok=" << (bat_ok ? 1 : 0)
+                  << " port=" << bound_port << ")\n";
         return 1;
     }
 
     std::cout << "gokay_pixhawk_mavlink --self-check OK (udp_loopback_port=" << bound_port
-              << ", shm_channels=0x03/0x04/0x05..0x08/0x0C, codec=MAVLink_v2)\n";
+              << ", shm_channels=0x03/0x04/0x05..0x08/0x0C/0x0D, codec=MAVLink_v2)\n";
     return 0;
 }
 
@@ -146,6 +151,8 @@ int main(int argc, char** argv) {
             args.create_sensor_writers = true;
         } else if (arg == "--no-sensor-writers") {
             args.create_sensor_writers = false;
+        } else if (arg == "--no-battery-writer") {
+            args.create_battery_writer = false;
         } else if (arg == "--shm-prefix" && (i + 1) < argc) {
             args.shm_prefix = argv[++i];
         } else if (arg == "--no-rt") {
@@ -204,14 +211,15 @@ int main(int argc, char** argv) {
     }
 
     const auto shm_cfg = make_shm_config(args.shm_prefix);
-    if (!bridge.open_shm(shm_cfg, args.create_sensor_writers)) {
+    if (!bridge.open_shm(shm_cfg, args.create_sensor_writers, args.create_battery_writer)) {
         std::cerr << "gokay_pixhawk_mavlink: failed to attach POSIX SHM channels\n";
         bridge.close(false);
         return 1;
     }
 
     std::cout << "gokay_pixhawk_mavlink: running 100 Hz MAVLink v2 bridge (sensor_writers="
-              << (args.create_sensor_writers ? "ON" : "OFF") << ")\n"
+              << (args.create_sensor_writers ? "ON" : "OFF")
+              << ", battery_0x0D=" << (bridge.owns_battery_writer() ? "ON" : "OFF") << ")\n"
               << std::flush;
 
     gokay::FixedRateTimer loop_timer(100.0);
