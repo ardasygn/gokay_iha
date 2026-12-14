@@ -29,14 +29,16 @@ Bu doküman; **4 aktif + 2 yedek Hobbywing X8 G2 Quadcopter** (`12S8P` Aspilsan,
 
 ## 2. Doğrulama Komutları
 
-Masaüstü C11/C++20 hata enjeksiyonu (`FI-01`..`FI-14`) ve SITL/HIL testlerini çalıştırmak için:
+Masaüstü C11/C++20 hata enjeksiyonu (`FI-01`..`FI-14`) ve SITL/HIL testlerini çalıştırmak için (**SITL/Unit Doğrulaması**):
 
 ```bash
-ctest --test-dir /tmp/gokay_build_x64 -R '^(test_fault_injection|test_sitl_hil)$' --output-on-failure
+ctest --test-dir build -R '^(test_fault_injection|test_sitl_hil)$' --output-on-failure
 ```
 
-PC Python simülasyon ve hata enjeksiyonu regresyon testlerini çalıştırmak için:
+ArduPilot `.param` & uyumluluk parite doğrulamasını çalıştırmak için (`2/2 OK`):
 
 ```bash
-python -B -m unittest discover -s tests -v
+python -B -m unittest tests/test_ardupilot_params.py -v
 ```
+
+*(Not: Eski v1 Python simülasyon ve hata enjeksiyonu testleri `eski-python-ilk-mimari` dalında arşivlenmiştir. Gerçek Raspberry Pi 4 + Pixhawk 6C pervanesiz masaüstü doğrulaması henüz beklenmektedir.)*

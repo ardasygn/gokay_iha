@@ -1,8 +1,8 @@
 # GÖKAY İHA — Mimari Karar Kayıtları (`ARCHITECTURE_DECISIONS.md`)
 
 > **Durum:** Kilitli Mimari Referans (`ADR-001` – `ADR-010`)  
-> **Dayanak Belgeler:** [NATIVE_GECIS_REHBERI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/NATIVE_GECIS_REHBERI.md), [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IPC_CONTRACT.md), [SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md), [ARDUPILOT_FAILSAFE_PARAMETRELERI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/ARDUPILOT_FAILSAFE_PARAMETRELERI.md), [ee info.txt](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/ee%20info.txt), [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx), [sema1.png](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/sema1.png), [sema2.png](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/sema2.png)  
-> **Ölçüm ve Güvenlik İlkesi:** Bu belgedeki tüm frekans, gecikme, sıcaklık ve throttling değerleri (`50–100 Hz`, `200 Hz`, `25–30 FPS`, `<= 100 ms`, `< 75 °C`, `0x0`) **donanım üzerinde ölçülerek doğrulanacak hedeflerdir**; masaüstü/SITL testleriyle garanti olarak kabul edilmezler.
+> **Dayanak Belgeler:** [NATIVE_GECIS_REHBERI.md](./NATIVE_GECIS_REHBERI.md), [IPC_CONTRACT.md](./IPC_CONTRACT.md), [SAFETY_C_DAEMON_DESIGN.md](./SAFETY_C_DAEMON_DESIGN.md), [ARDUPILOT_FAILSAFE_PARAMETRELERI.md](./ARDUPILOT_FAILSAFE_PARAMETRELERI.md), [ee info.txt](../elektronik%20devre%20bilgi/ee%20info.txt), [PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx), [sema1.png](../elektronik%20devre%20bilgi/sema1.png), [sema2.png](../elektronik%20devre%20bilgi/sema2.png)  
+> **Ölçüm ve Güvenlik İlkesi:** Bu belgedeki tüm frekans, gecikme, sıcaklık ve throttling değerleri (`50–100 Hz`, `200 Hz`, `25–30 FPS`, `<= 100 ms`, `< 75 °C`, `0x0`) **donanım üzerinde ölçülerek doğrulanacak hedeflerdir**; masaüstü/SITL testleriyle garanti olarak kabul edilmezler. *(Not: ADR bağlamlarında anılan eski v1 Python dosyaları aktif native dalından kaldırılmış ve `eski-python-ilk-mimari` dalında arşivlenmiştir.)*
 
 ---
 
@@ -29,7 +29,7 @@
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-Önceki taslak rehberler (`sensors/`, `rf/`, `storage/`, `video/` için 10 dosyayı Saf C'ye, geri kalan 35 dosyayı C++'a ayıran yaklaşım) ile `create_issues.ps1` Issue `#8`, `#11`, `#13`, `#14` (tamamı C++ ister) arasında dil çelişkisi oluşmuştur. Ayrıca mevcut depoda [pixhawk_bridge.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/control/pixhawk_bridge.py) ve `drivers/pixhawk_bridge.py` çift sayılmış, [terminal.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/core/terminal.py) gibi yalnızca Windows konsolu için yazılmış dosyalar taşınacak listeye alınmıştır.
+Önceki taslak rehberler (`sensors/`, `rf/`, `storage/`, `video/` için 10 dosyayı Saf C'ye, geri kalan 35 dosyayı C++'a ayıran yaklaşım) ile `create_issues.ps1` Issue `#8`, `#11`, `#13`, `#14` (tamamı C++ ister) arasında dil çelişkisi oluşmuştur. Ayrıca eski v1 Python deposunda (`eski-python-ilk-mimari`) `control/pixhawk_bridge.py` ve `drivers/pixhawk_bridge.py` çift sayılmış, `core/terminal.py` gibi yalnızca Windows konsolu için yazılmış dosyalar taşınacak listeye alınmıştır.
 
 ### Karar
 Sistemde **3 katmanlı kesin dil sınırı** uygulanır:
@@ -38,7 +38,7 @@ Sistemde **3 katmanlı kesin dil sınırı** uygulanır:
    - Kısıtlar: Sıfır dinamik bellek (`malloc`, `calloc`, `realloc`, `free` yasak), sıfır `libstdc++`, sıfır `libzmq`, özyineleme ve `goto` yasak, yalnızca `<stdint.h>` sabit genişlikli tipler, güvenlik karşılaştırmalarında sabit noktalı tamsayı (`mm`, `mm/s`, `cdeg`), sınırlı döngüler (`bounded loops`), `mlockall(MCL_CURRENT | MCL_FUTURE)` + stack pre-faulting ve `CLOCK_MONOTONIC_RAW`.
 2. **Tüm Diğer Raspberry Pi 4 Native Modülleri → C++20 + RAII:**
    - Sensör sürücüleri (`cpp/src/sensors/`), MAVLink (`cpp/src/comms/pixhawk_mavlink.cpp`), YKİ/RF köprüsü (`cpp/src/comms/gcs_gateway.cpp`, `rf_bridge.cpp`), SQLite3 kara kutu (`cpp/src/storage/blackbox_sqlite.cpp`), RTSP yöneticisi (`cpp/src/video/rtsp_streamer.cpp`), çekirdek/kontrol/algoritma (`cpp/src/core/`, `control/`, `algorithms/`), görüntü işleme (`cpp/src/vision/`) ve başlatıcı (`gokay_launcher.cpp`) C++20 ile yazılır.
-   - `drivers/pixhawk_bridge.py` yalnızca [control/pixhawk_bridge.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/control/pixhawk_bridge.py) re-export sarmalayıcısı olduğu için tek C++ modülünde birleşir; [terminal.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/core/terminal.py) RPi 4 hedefine taşınmaz.
+   - Eski v1 Python dalındaki `drivers/pixhawk_bridge.py` yalnızca `control/pixhawk_bridge.py` re-export sarmalayıcısı olduğu için tek C++ modülünde birleşmiştir (`cpp/src/comms/pixhawk_mavlink.cpp`); `core/terminal.py` RPi 4 hedefine taşınmamıştır.
 3. **Ortak C11 / C++20 ABI Sınırı (`c/include/gokay/shm_abi.h`):**
    - `#ifdef __cplusplus extern "C" #endif` korumalı tek ortak başlık; içinde yalnız `<stdint.h>` tipleri, açık `_pad` alanları, `#pragma pack(1)` **yasak**, her yapıda `alignas(8)` / `alignas(64)` ve `_Static_assert` / `static_assert` boyut/ofset doğrulaması bulunur.
    - Paylaşımlı atomik kontrol kelimeleri düz `uint32_t` / `uint64_t` olarak tanımlanır ve C11 derlenen ince atomik köprü (`c/include/gokay/shm_atomic_ops.h` + `c/src/shm_atomic_ops.c`, `extern "C"`) veya C++20 `std::atomic_ref` (`is_always_lock_free` doğrulamalı) üzerinden erişilir; `_Atomic` doğrudan C++ başlıklarına açılmaz.
@@ -63,10 +63,10 @@ Sistemde **3 katmanlı kesin dil sınırı** uygulanır:
 ## ADR-002: Hibrit IPC Mimarisi (POSIX SHM vs ZeroMQ Tekil Taşıma Sahipliği)
 
 ### Durum
-Kabul Edildi (Mimari Kilit). Ayrıntılı kanal şeması [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IPC_CONTRACT.md) içindedir.
+Kabul Edildi (Mimari Kilit). Ayrıntılı kanal şeması [IPC_CONTRACT.md](./IPC_CONTRACT.md) içindedir.
 
 ### Bağlam
-Mevcut Python mimarisi ([zmq_bus.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/core/zmq_bus.py), [endpoints.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/endpoints.py), [run_multiprocess.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/runtime/run_multiprocess.py)) tüm 20 topic'i ZeroMQ + MsgPack üzerinden taşırken, [SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md) ve Issue `#2` / `#6` POSIX Shared Memory (`/dev/shm`) öngörmektedir. Ayrıca [MIMARI_VE_DIZIN_YAPISI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/MIMARI_VE_DIZIN_YAPISI.md) yanlış biçimde C# YKİ'nin `NetMQ` kullandığını iddia etmektedir (gerçekte `apps/aikamera` ve `apps/GokayNavControl` yalnızca UDP `14550`/`14555` ve RTSP `8554` kullanır).
+Eski v1 Python mimarisi (`core/zmq_bus.py`, `config/endpoints.py`, `runtime/run_multiprocess.py` — `eski-python-ilk-mimari` dalında arşivlenmiştir) tüm 20 topic'i ZeroMQ + MsgPack üzerinden taşırken, [SAFETY_C_DAEMON_DESIGN.md](./SAFETY_C_DAEMON_DESIGN.md) ve Issue `#2` / `#6` POSIX Shared Memory (`/dev/shm`) öngörmektedir. Ayrıca önceki [MIMARI_VE_DIZIN_YAPISI.md](./MIMARI_VE_DIZIN_YAPISI.md) sürümü yanlış biçimde C# YKİ'nin `NetMQ` kullandığını iddia etmekteydi (gerçekte `apps/aikamera` ve `apps/GokayNavControl` yalnızca UDP `14550`/`14555` ve RTSP `8554` kullanır).
 
 ### Karar
 **Tekil Taşıma Sahipliği (Single Transport Ownership per Channel)** ilkesiyle Hibrit IPC benimsenir:
@@ -77,8 +77,8 @@ Mevcut Python mimarisi ([zmq_bus.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-sa
    - Kapsam: `telemetry/battery_pdb` (`Z01`), `telemetry/safety_events` (`Z02` — çoklu üreticiden `EADDRINUSE` riskini önlemek için **`PUSH connect -> PULL bind`**), `telemetry/decision_audit` (`Z03`), `telemetry/system_health` (`Z04`), `telemetry/blackbox_snapshot` (`Z05`), `gcs/pilot_cmd` & `mission/control` (`Z06`), `flight_core/status` (`Z07`) ve yalnızca PC SITL için `sitl/telemetry` (`Z08`).
    - Core 3 RT döngüsü ZeroMQ soketine asla bloklanmaz (`ZMQ_DONTWAIT`).
 3. **Saat & Stale Düzeltmesi:**
-   - [clock.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/core/clock.py) içindeki süreç-göreli `_BOOT_PERF_COUNTER` ofseti native sistemde yasaklanır; tüm süreçler ham `CLOCK_MONOTONIC_RAW` (`uint64_t timestamp_ns`) kullanır.
-   - [settings.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/settings.py) içindeki `PASSIVE_STANDBY_HZ = 5.0` (`200 ms`) modunda `100–150 ms` `SENSOR_MAX_AGE_*` eşiklerinin sahte bayatlama üretmesi hatası, `STANDBY_5HZ` için `max(active_max_age_ms, 350 ms)` kuralıyla giderilir (`gokay_safetyd` kalp atışı ise her modda sabit `200 ms` kalır).
+   - Eski `core/clock.py` içindeki süreç-göreli `_BOOT_PERF_COUNTER` ofseti native sistemde yasaklanır; tüm süreçler ham `CLOCK_MONOTONIC_RAW` (`uint64_t timestamp_ns`) kullanır.
+   - Eski `config/settings.py` içindeki `PASSIVE_STANDBY_HZ = 5.0` (`200 ms`) modunda `100–150 ms` `SENSOR_MAX_AGE_*` eşiklerinin sahte bayatlama üretmesi hatası, `STANDBY_5HZ` için `max(active_max_age_ms, 350 ms)` kuralıyla giderilir (`gokay_safetyd` kalp atışı ise her modda sabit `200 ms` kalır).
 
 ### Gerekçe
 `libzmq` dahili heap tahsisi (`malloc`), arka plan I/O thread'leri ve TCP/IPC tamponlama gecikmeleri taşır; bu nedenle `200 Hz` C11 güvenlik döngüsü ve `50–100 Hz` uçuş çekirdeği için uygun değildir. Buna karşın düşük frekanslı çoklu-abone olay/denetim/kara kutu akışlarında ZeroMQ `PUSH/PULL` ve `PUB/SUB` gereksiz SHM çoğaltmasını önler.
@@ -102,7 +102,7 @@ Mevcut Python mimarisi ([zmq_bus.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-sa
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-[SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md) ve Issue `#2` `/dev/shm` üzerinden `SeqLock` önermiştir. Klasik `SeqLock`, yazıcı `seq`'i tek sayı yapıp non-atomic payload yazdıktan sonra çift sayı yapmasına ve okuyucunun `seq1 == seq2` olana dek dönüp non-atomic payload okumasına dayanır.
+[SAFETY_C_DAEMON_DESIGN.md](./SAFETY_C_DAEMON_DESIGN.md) ve Issue `#2` `/dev/shm` üzerinden `SeqLock` önermiştir. Klasik `SeqLock`, yazıcı `seq`'i tek sayı yapıp non-atomic payload yazdıktan sonra çift sayı yapmasına ve okuyucunun `seq1 == seq2` olana dek dönüp non-atomic payload okumasına dayanır.
 
 ### Karar
 1. **Geleneksel non-atomic payload'lu `SeqLock` YASAKLANIR.**
@@ -135,7 +135,7 @@ C11 (§5.1.2.4) ve C++20 (`[intro.races]`) bellek modellerinde eşzamanlı non-a
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-Mevcut Python sisteminde [camera_sensor.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/sensors/camera_sensor.py) ve [rtsp_publisher.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/video/rtsp_publisher.py) her ikisi de `cv2.VideoCapture(0)` (V4L2) açmaya çalışmakta, `rtsp_publisher.py` Windows `wsl ffmpeg` çağırmakta ve `raw_frame=None` nedeniyle [yolo_engine.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/vision/yolo_engine.py) hiç çalışmamaktadır. Issue `#11` ise V4L2/OpenCV ve BOM'da olmayan **FLIR Lepton** istemektedir. Ayrıca [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx) ve [ee info.txt](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/ee%20info.txt) **Sony IMX708 (Camera Module 3)** ve RPi 4 3.5 mm TRRS çıkışından beslenen **Rush Tank Solo 1.6 W 5.8 GHz analog VTX** belirtmektedir.
+Eski v1 Python sisteminde (`eski-python-ilk-mimari`) `sensors/camera_sensor.py` ve `video/rtsp_publisher.py` her ikisi de `cv2.VideoCapture(0)` (V4L2) açmaya çalışmakta, `rtsp_publisher.py` Windows `wsl ffmpeg` çağırmakta ve `raw_frame=None` nedeniyle `vision/yolo_engine.py` hiç çalışmamaktaydı. Issue `#11` ise V4L2/OpenCV ve BOM'da olmayan **FLIR Lepton** istemektedir. Ayrıca [PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx) ve [ee info.txt](../elektronik%20devre%20bilgi/ee%20info.txt) **Sony IMX708 (Camera Module 3)** ve RPi 4 3.5 mm TRRS çıkışından beslenen **Rush Tank Solo 1.6 W 5.8 GHz analog VTX** belirtmektedir.
 
 ### Karar
 1. **Tek Kamera Sahipliği (`libcamerasrc + tee`):**
@@ -147,7 +147,7 @@ Mevcut Python sisteminde [camera_sensor.py](file:///c:/Users/Arda/Desktop/g%C3%B
 2. **Sıfır-Kopya Dürüstlüğü:** `shmsink/shmsrc` DMA-buf olmadan otomatik zero-copy değildir (`416x416` karelerde ~519 KB CPU kopyası ve IPC framing içerir).
 3. **Analog VTX ve Eksik Termal:**
    - `enable_tvout=1` (3.5 mm TRRS analog VTX) BCM2711 core/RAM saatini düşürebildiği için RPi 4 üzerinde **açık vs kapalı benchmark** zorunludur; bütçe bozulursa harici HDMI-AV dönüştürücü veya bağımsız analog FPV kamera değerlendirilir.
-   - **FLIR Lepton BOM'da olmadığı için** zorunlu sağlık/senkron kapısından çıkarılır (`GOKAY_HAS_THERMAL=OFF` opsiyonel bayrak). [settings.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/settings.py#L70-L73) içindeki IMX219 FOV değerleri (`62.2° x 48.8°`) IMX708 değerlerine (`66.0° x 41.0°` + kalibre `K, D` + `rot_rpy_deg`) düzeltilir.
+   - **FLIR Lepton BOM'da olmadığı için** zorunlu sağlık/senkron kapısından çıkarılır (`GOKAY_HAS_THERMAL=OFF` opsiyonel bayrak). Eski `config/settings.py` içindeki IMX219 FOV değerleri (`62.2° x 48.8°`) native [config.hpp](../cpp/include/gokay/config.hpp) ve [centroid_tf.cpp](../cpp/src/core/centroid_tf.cpp) içinde IMX708 değerlerine (`66.0° x 41.0°` + kalibre `K, D` + `rot_rpy_deg`) düzeltilmiştir.
 
 ### Gerekçe
 RPi OS Bookworm `libcamera` yığınında ham V4L2 açılışı ve çoklu süreçten kamera açma başarısız olur. `leaky=downstream` kuyrukları sayesinde RTSP ağ tıkanması Vision kolunu, Vision gecikmesi de RTSP kolunu durdurmaz.
@@ -171,7 +171,7 @@ RPi OS Bookworm `libcamera` yığınında ham V4L2 açılışı ve çoklu süre�
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-[NATIVE_GECIS_REHBERI_origin.md](file:///C:/Users/Arda/.gemini/antigravity/brain/0d4f12f0-ff5b-48b1-a13e-7b1132b82966/scratch/NATIVE_GECIS_REHBERI_origin.md) Core 0/1-2/3 çekirdek dağılımı önermekte, [SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md) ise `gokay_safetyd`'nin TELEM2 UART'ına doğrudan yazmasını belirtmektedir. Aynı anda [GOREV_OTONOMISI_VE_GUVENLIK_MIMARISI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/GOREV_OTONOMISI_VE_GUVENLIK_MIMARISI.md) ve Issue `#7` TELEM2 tek yazıcısını `mavlink_proc` (`pixhawk_mavlink`) olarak tanımlar. Ayrıca `gokay_safetyd`, `SafetySupervisor`, `MissionFSM` ve `CommandArbiter` sınırları ile `/dev/watchdog` sahipliği netleştirilmemiştir.
+Önceki `NATIVE_GECIS_REHBERI` taslak sürümü Core 0/1-2/3 çekirdek dağılımı önermekte, [SAFETY_C_DAEMON_DESIGN.md](./SAFETY_C_DAEMON_DESIGN.md) ise `gokay_safetyd`'nin TELEM2 UART'ına doğrudan yazmasını belirtmektedir. Aynı anda [GOREV_OTONOMISI_VE_GUVENLIK_MIMARISI.md](./GOREV_OTONOMISI_VE_GUVENLIK_MIMARISI.md) ve Issue `#7` TELEM2 tek yazıcısını `mavlink_proc` (`pixhawk_mavlink`) olarak tanımlar. Ayrıca `gokay_safetyd`, `SafetySupervisor`, `MissionFSM` ve `CommandArbiter` sınırları ile `/dev/watchdog` sahipliği netleştirilmemiştir.
 
 ### Karar
 1. **Çekirdek Dağılımı ve `SCHED_FIFO` Öncelik Hiyerarşisi:**
@@ -194,7 +194,7 @@ Kabul Edildi (Mimari Kilit).
    - `gokay_safetyd` SHM üzerinden hem `SHM_SAFETY_STATE` (`flight_core`) hem `SHM_MAVLINK_HEARTBEAT` (`0x0C`, `pixhawk_mavlink`) izler:
      - **Durum A (`flight_core` dondu, `pixhawk_mavlink` canlı):** `gokay_safetyd` röle GPIO'yu `LOW` yapar ve `SHM_EMERGENCY_OVERRIDE` (`0x04`) ile `pixhawk_mavlink` üzerinden `MAV_CMD_NAV_LOITER_UNLIM` + `v=0` gönderir (UART tek-yazıcı korunur).
      - **Durum B (`pixhawk_mavlink` dondu/çöktü — `hb > 200 ms` veya PID ölü):** `gokay_safetyd` önce röle GPIO'yu `LOW` yapar, sonra `mavlink_pid` sürecine `SIGKILL` gönderip `kill(pid, 0) == -1 && errno == ESRCH` doğruladıktan **sonra** `/dev/ttyAMA0`'ı devralıp statik bayt `LOITER` çerçevesini gönderir.
-   - Katman 3 donanım koruması ([ARDUPILOT_FAILSAFE_PARAMETRELERI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/ARDUPILOT_FAILSAFE_PARAMETRELERI.md)): Pixhawk 6C üzerinde `GUID_TIMEOUT`, `FS_GCS_ENABLE`, `FS_THR_ENABLE`, `BATT_FS_*`, `FENCE_*`.
+   - Katman 3 donanım koruması ([ARDUPILOT_FAILSAFE_PARAMETRELERI.md](./ARDUPILOT_FAILSAFE_PARAMETRELERI.md)): Pixhawk 6C üzerinde `GUID_TIMEOUT`, `FS_GCS_ENABLE`, `FS_THR_ENABLE`, `BATT_FS_*`, `FENCE_*`.
 
 ### Gerekçe
 İki sürecin aynı seri porta eşzamanlı `write()` yapması MAVLink bayt çerçevelerini bölerek CRC16 hatalarına ve tam acil durumda komut kaybına yol açar. `SIGKILL + ESRCH` sonrası devralma ise sıfır ek donanımla tek-yazıcı değişmezini mutlak korur.
@@ -217,7 +217,7 @@ Kabul Edildi (Mimari Kilit).
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-[yolo_engine.py](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/vision/yolo_engine.py) masaüstü `640x640` ONNX FP32 çalıştırmakta, `PlakaTespitMotoru.cs` ise Windows `RTX 4070 DirectML` + `Tesseract` kullanmaktadır. Issue `#12` RPi 4 Core 1–2 üzerinde `NCNN INT8 416x416 YOLOv8n + Plaka + MOSSE` ve `<= 100 ms` hedeflemektedir.
+Eski v1 Python `vision/yolo_engine.py` (`eski-python-ilk-mimari`) masaüstü `640x640` ONNX FP32 çalıştırmakta, `PlakaTespitMotoru.cs` ise Windows `RTX 4070 DirectML` + `Tesseract` kullanmaktadır. Issue `#12` RPi 4 Core 1–2 üzerinde `NCNN INT8 416x416 YOLOv8n + Plaka + MOSSE` ve `<= 100 ms` hedeflemektedir.
 
 ### Karar
 1. **Ayrık Zamanlama Ölçütleri:**
@@ -249,7 +249,7 @@ Cortex-A72 üzerinde iki çekirdekle sürekli `416x416` çift YOLO + OCR çalı�
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-Mevcut [.github/workflows/tests.yml](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/.github/workflows/tests.yml) yalnızca Python 3.12 (`ubuntu-latest` + `windows-latest`) koşmaktadır. Issue `#1` ve `#18` masaüstü Linux/Windows derlemesini yeterli görmekte, RPi 4 (`aarch64` / ARM64) çapraz derlemesini ve sanitizer kapılarını eksik bırakmaktadır.
+Önceki [.github/workflows/tests.yml](../.github/workflows/tests.yml) sürümü yalnızca Python 3.12 (`ubuntu-latest` + `windows-latest`) koşmaktaydı. Issue `#1` ve `#18` masaüstü Linux/Windows derlemesini yeterli görmekte, RPi 4 (`aarch64` / ARM64) çapraz derlemesini ve sanitizer kapılarını eksik bırakmaktaydı.
 
 ### Karar
 1. **ARM64 Toolchain:** `cmake/toolchains/aarch64-rpi4.cmake` (`aarch64-linux-gnu-gcc`/`g++`, `-mcpu=cortex-a72 -mtune=cortex-a72`) ve RPi OS Bookworm `arm64` sysroot konteyneri tanımlanır.
@@ -281,11 +281,11 @@ x86_64/Windows derlemesinin geçmesi ARM64 `unsigned char` farklarını, `libcam
 Kabul Edildi (Mimari Kilit).
 
 ### Bağlam
-Mevcut `control/*.py`, [SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md) ve [IKA_GEREKSINIMLERI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IKA_GEREKSINIMLERI.md) 8 kg İKA ve `WGM46-A` kepçe kilidine göre yazılmıştır. Issue `#3` ve `#4` İKA'yı kaldırıp NFC `mode1/mode2/mode3` modüler sistemini getirmekte; Issue `#15` ise 10 Python klasörünün (`runtime/`, `core/`, `control/`, `algorithms/`, `vision/`, `sensors/`, `mavlink/`, `rf/`, `video/`, `storage/`) silinmesini istemektedir. Ancak AST analizi `simulation/`, `tests/`, `scripts/` ve CI'ın bu 10 klasöre %100 bağımlı olduğunu göstermiştir.
+Eski `control/*.py` (`eski-python-ilk-mimari`), [SAFETY_C_DAEMON_DESIGN.md](./SAFETY_C_DAEMON_DESIGN.md) ve [IKA_GEREKSINIMLERI.md](./IKA_GEREKSINIMLERI.md) 8 kg İKA ve `WGM46-A` kepçe kilidine göre yazılmıştır. Issue `#3` ve `#4` İKA'yı kaldırıp NFC `mode1/mode2/mode3` modüler sistemini getirmekte; Issue `#15` ise 10 eski Python klasörünün (`runtime/`, `core/`, `control/`, `algorithms/`, `vision/`, `sensors/`, `mavlink/`, `rf/`, `video/`, `storage/`) emekliye ayrılmasını öngörmektedir (bu emeklilik işlemi tamamlanarak eski Python v1 kodları `eski-python-ilk-mimari` dalında arşivlenmiştir).
 
 ### Karar
 1. **İKA Temizliği & Genel Modüler Faydalı Yük Kilidi:**
-   - C/C++ kodundan tüm `IKA` / `RELEASE_IKA` / `WGM46-A` referansları çıkarılır; [IKA_GEREKSINIMLERI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IKA_GEREKSINIMLERI.md) arşivlenir.
+   - C/C++ kodundan tüm `IKA` / `RELEASE_IKA` / `WGM46-A` referansları çıkarılır; [IKA_GEREKSINIMLERI.md](./IKA_GEREKSINIMLERI.md) arşivlenir.
    - Issue `#3` `IModuleProfile` (`NONE`, `MODE1`, `MODE2`, `MODE3`) ve `IModuleIdentityProvider` donanımdan bağımsız soyutlama olarak uygulanır; NFC donanım belirsizliği Issue `#9`'u bloklamaz.
    - `gokay_safetyd` (`0x01` `SHM_SAFETY_STATE`) genel modüler faydalı yük kilidine geçirilir: `active_module_mode == NONE` (`SAFE_IDLE`), `ARMED` iken mod değişim girişimi veya herhangi bir watchdog/sensör arızasında donanım röle/MOSFET çıkışı `LOW` kilitli kalır.
 2. **İki Aşamalı Python Emekliliği (Issue `#15`):**
@@ -313,16 +313,16 @@ Mevcut `control/*.py`, [SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop
 Kabul Edildi (Açık Donanım Mutabakat Kapısı ile).
 
 ### Bağlam
-[ee info.txt](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/ee%20info.txt), [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx), [sema1.png](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/sema1.png) ve [sema2.png](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/sema2.png) incelendiğinde önceki taslak belgelerle donanım gerçekliği arasında kritik farklar tespit edilmiş ve BOM restorasyonu yapılmıştır.
+[ee info.txt](../elektronik%20devre%20bilgi/ee%20info.txt), [PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx), [sema1.png](../elektronik%20devre%20bilgi/sema1.png) ve [sema2.png](../elektronik%20devre%20bilgi/sema2.png) incelendiğinde önceki taslak belgelerle donanım gerçekliği arasında kritik farklar tespit edilmiş ve BOM restorasyonu yapılmıştır.
 
 ### Karar
 Yazılım mimarisi aşağıdaki doğrulanmış fiziksel donanım gerçekliğine göre hizalanır ve güvenlik/mutabakat noktaları kayıt altına alınır:
 1. **Motor / Gövde (4× Aktif Quadcopter + 2× Yedek):** `PARÇA.docx` **Hobbywing X8 G2: 6 (2'si yedek)** belirterek `sema2.png` ile uyumlu **4 aktif motorlu Quadcopter** mimarisini doğrular (eski 6× Hexacopter varsayımı geri alınmıştır). `kDefaultMotorCount = 4` kullanılır; `SHM_SENSOR_MOTORS_IMU` (`0x07`) gelecek çok-rotor genişlemeleri için `MAX_ESC_CHANNELS = 8` rezervi tutar ve `.param` (`FRAME_CLASS`/`FRAME_TYPE`) quadcopter doğrulaması zorunludur.
-2. **Güç, Batarya (`XR 6S 30A` BMS Kritik Uyarısı) ve BEC:**
+2. **Güç, Batarya (`2× XR 6S 30A` BMS AÇIK DONANIM BLOKERİ) ve BEC:**
    - **Batarya:** **Aspilsan INR18650A28** (`3.7 V`, `2800 mAh` Li-Ion) — `144` hücre (**96 aktif [12S8P]**, 48 yedek) → nominal `44.4 V`, tam şarj `50.4 V`, `22400 mAh` (`~994.6 Wh`).
    - **PDB & BEC:** **Matek FCHUB-12S V2** PDB, **Matek MikroBEC (5V/12V)** (`1 aktif + 1 yedek` — eski 5V BEC eksiği giderilmiştir; RPi 4 + Pixhawk birleşik 5V akım bütçesi sahada doğrulanacaktır), `12S->9V-12V 2A` VTX BEC ve `FPV LC Power Filter (12S)`.
-   - **KRİTİK GÜVENLİK UYARISI (`XR 6S 30A` BMS, 2 adet):** `30 A` sürekli akım limiti, 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) çok altındadır ve iki 6S BMS'in 12S seride kullanılması uçuş ortası ani güç kesintisi + MOSFET aşırı gerilim riski doğurur. `XR 6S 30A` yalnızca şarj/dengeleme için kullanılmalı ya da ana itki deşarj hattından bypass edilmeli/yüksek akımlı çözümle değiştirilmelidir.
-3. **İrtifa / Engel Sensörleri:** BOM'da `24 GHz mmWave Radar` ve `360° 3B LiDAR` **yoktur**; bunun yerine **Benewake TFmini-S / TF02-Pro** (tek noktalı LiDAR, `0x59 0x59` / `DISTANCE_SENSOR`) ve **HereFlow / PMW3901** optik akış vardır. Issue `#8` sürücüsü ve `SystemFaultMonitor` gerçek TFmini-S/HereFlow akışında sahte `LIDAR_BLINDED` üretmeyecek şekilde güncellenir.
+   - **AÇIK DONANIM BLOKERİ (`2× XR 6S 30A` BMS):** `PARÇA.docx` `BMS | XR 6S 30A | 2` listeler; `30 A` sürekli akım limiti 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) çok altındadır ve `sema1.png` / `sema2.png` çizimleri **BMS bağlantı topolojisini göstermemektedir**. Bağlantının yalnız şarj veya deşarj hattında olduğu **varsayılmaz**; elektrik ekibinin güncel güç şeması + fiziksel masaüstü doğrulaması olmadan hiçbir enerjili motor testi yapılamaz.
+3. **İrtifa / Engel Sensörleri:** BOM'da `24 GHz mmWave Radar` ve `360° 3B LiDAR` **yoktur**; bunun yerine **Benewake TFmini-S / TF02-Pro** (**tek nokta lazer mesafe ölçer / rangefinder — 360°/3B LiDAR değildir**, `0x59 0x59` / `DISTANCE_SENSOR`) ve **HereFlow / PMW3901** optik akış vardır. Issue `#8` sürücüsü ve `SystemFaultMonitor` gerçek TFmini-S/HereFlow akışında sahte `LIDAR_BLINDED` üretmeyecek şekilde güncellenir.
 4. **GNSS, Pusula & RC Kumanda:** BOM **Holybro U-blox ZED-F9P + Harici Pusula** (`DAHİLİ PUSULA` yazım hatası düzeltildi) ve **RadioMaster Boxer CC2500 (+ İHA tarafı RC Alıcı)** belirtir (`ee info.txt` satır 20 güncellendi; kesin RX protokolü/modeli kalibrasyonda yazılacak, `FS_THR_VALUE` gerçek RX failsafe ile doğrulanacaktır).
 5. **Faydalı Yükler & BOM'da Olmayan Donanımlar:** **Mode1** (Gaz Tespiti), **Mode2** (Zirai İlaçlama) ve **Mode3** (**Arazi Tohumlama**: `EMAX ES08MD II` servo, `Vishay TCST2103`/`ITR9606` optokuplör, `GX12-4`, `MCP1700-3302E`, `470pF+2x100nF`, metal film direnç, `12S->5V 3A` UBEC) BOM'da mevcuttur. **YG Hattı Korozyon Uzaklaştırma** (`profile_id >= 4`), **FLIR Lepton** ve **NFC okuyucu/etiket (PN532/RC522 vb.)** halen BOM'da yoktur (`UNVERIFIED`); FLIR Lepton opsiyonel (`OFF`), NFC sürücüsü ise çip+bus+pinout BOM'a işlenene kadar mock/`SAFE_IDLE` korumasında tutulur.
 

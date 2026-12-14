@@ -14,8 +14,8 @@ Bu doküman; Gökay İHA'nın **geliştirme PC'si eski (legacy) Python referans 
   > **Not:** Core 1–2 üzerindeki `gokay_vision_proc` ile Core 3 üzerindeki `gokay_flight_core` birbirinden bağımsız ve **non-blocking** çalıştığı için (`Wait-Free Triple Buffer`) uçuş çekirdeği asla kamera/NCNN karesi beklemez.
 - **NCNN Çıkarım ve Takipçi Bütçesi:** Core 1–2 üzerinde `taskset -c 1,2` (`num_threads=2`) ile `YOLOv8n` / `YOLO11n` `INT8` vs `FP32` ve `320x320` vs `416x416` anahtar-kare çıkarımı (`<= 100 ms`) + ara karelerde Kalman/IoU takipçi çıkış hızı (`25–30 FPS`).
 - **Ölçüm Betikleri:**
-  - **RPi 4 Native Benchmark (Issue #19):** `bash scripts/run_rpi_benchmark.sh` -> `storage/logs/rpi_native_benchmark_report.md` & `storage/logs/rpi_native_benchmark_report.json`
-  - **Legacy PC Python Referans Benchmark:** `scripts/benchmark_performance.py` (`--mode inproc|multiprocess|both`)
+  - **RPi 4 Native Benchmark (Issue #19 — Gerçek Donanım Bekleniyor):** `bash scripts/run_rpi_benchmark.sh` -> `storage/logs/rpi_native_benchmark_report.md` & `storage/logs/rpi_native_benchmark_report.json`
+  - **Arşivlenen Legacy PC Python Referans Benchmark (`eski-python-ilk-mimari` dalı):** `scripts/benchmark_performance.py` *(aktif native daldan kaldırılmıştır; aşağıdaki Bölüm 2.1 yalnızca tarihsel kıyas kaydıdır)*
 
 ---
 
@@ -23,7 +23,7 @@ Bu doküman; Gökay İHA'nın **geliştirme PC'si eski (legacy) Python referans 
 
 ### 2.1 Legacy PC Python Referans Tabanı (`inproc` vs `multiprocess`)
 
-> **Kapsam Notu:** Aşağıdaki ölçümler yalnızca geliştirme PC'sindeki eski Python (`runtime/main.py`, `runtime/run_multiprocess.py`) referans tabanıdır. RPi 4 uçuş sisteminde bu Python süreçleri kullanılmaz.  
+> **Arşiv Kapsam Notu:** Aşağıdaki ölçümler **`eski-python-ilk-mimari` dalında arşivlenmiş** eski v1 Python (`runtime/main.py`, `runtime/run_multiprocess.py`, `scripts/benchmark_performance.py`) geliştirme PC'si referans tabanıdır. Bu dosyalar aktif native C11/C++20 dalından kaldırılmıştır ve RPi 4 uçuş sisteminde kullanılmaz.  
 > **Ölçüm Platformu:** `Windows AMD64 (Intel64 Family 6 Model 186 Stepping 2, GenuineIntel)` | **Python:** `3.12.9` | **Taşıma:** `inproc` (`LatestStore` + `PubSubBus`) / `multiprocess` (ZeroMQ `tcp://127.0.0.1:<port>` + `MsgPack`) | **Kamera İş Yükü:** `640x480 OpenCV Gray+Blur+MinMaxLoc` (`--realistic-vision`, `--mode-duration-sec 2.5`)
 
 #### A) Legacy Tek Süreçli Python (`python scripts/benchmark_performance.py --mode inproc --mode-duration-sec 2.5 --realistic-vision`)
@@ -64,14 +64,14 @@ Bu doküman; Gökay İHA'nın **geliştirme PC'si eski (legacy) Python referans 
 
 ### 2.2 Doğrulanmış Native C11/C++20 WSL x64 Doğrulama Tabanı
 
-> **Doğrulama Kapsamı:** Aşağıdaki sonuçlar **x86_64 WSL (Ubuntu 22.04) ve Windows PC** üzerinde doğrulanan ABI, bellek güvenliği, veri yarışı yokluğu (race-freedom), güvenlik mekanizmaları ve Python PC regresyon tabanıdır; gerçek Raspberry Pi 4 (ARM64 BCM2711) donanım zamanlama ölçümü yerine geçmez.
+> **Doğrulama Kapsamı:** Aşağıdaki sonuçlar **x86_64 WSL (Ubuntu 22.04) ve Windows PC** üzerinde doğrulanan **SITL / Birim Testi** (ABI, bellek güvenliği, veri yarışı yokluğu, güvenlik mekanizmaları ve ArduPilot `.param` paritesi) tabanıdır; **gerçek Raspberry Pi 4 (ARM64 BCM2711) donanım zamanlama ölçümü henüz yapılmamıştır ve yerine geçmez.**
 
 | Doğrulama Hattı | Kapsam & Profil | Doğrulanan Sonuç |
 | :--- | :--- | :---: |
-| **Native x64 CTest (Release / Debug)** | `CMakeLists.txt` 20 test hedefi (`test_shm_abi_c` + 19 GoogleTest C++20 paketi) | **`x64 CTest: 20/20 Passed`** |
-| **ASan + UBSan (`-DGOKAY_ENABLE_SANITIZERS=ON`)** | Bellek taşması, use-after-free ve tanımsız davranış denetimi | **`ASan+UBSan: 20/20 Passed`** |
-| **TSan (`-DGOKAY_ENABLE_TSAN=ON`)** | Wait-Free Triple Buffer & Lock-Free SPSC Ring atomik race denetimi (`libzmq` dahili arka plan thread'i hariç) | **`TSan: 19/19 Passed [-E '^test_zmq_control_bus$']`** |
-| **Python PC Simülasyon & Regresyon (`tests/`)** | PC-only `unittest` paketi (SITL, FSM, güvenlik, ArduPilot `.param` kontrolleri) | **`Python PC unittest: 52/52 OK`** |
+| **Native x64 CTest (Release / Debug)** | `CMakeLists.txt` 20 test hedefi (`test_shm_abi_c` + 19 GoogleTest C++20 paketi) | **`x64 CTest: 20/20 Passed` (SITL/Unit Verified)** |
+| **ASan + UBSan (`-DGOKAY_ENABLE_SANITIZERS=ON`)** | Bellek taşması, use-after-free ve tanımsız davranış denetimi | **`ASan+UBSan: 20/20 Passed` (Unit Verified)** |
+| **TSan (`-DGOKAY_ENABLE_TSAN=ON`)** | Wait-Free Triple Buffer & Lock-Free SPSC Ring atomik race denetimi (`libzmq` dahili arka plan thread'i hariç) | **`TSan: 19/19 Passed [-E '^test_zmq_control_bus$']` (Unit Verified)** |
+| **ArduPilot `.param` & Uyumluluk Paritesi (`tests/test_ardupilot_params.py`)** | `config/ardupilot/gokay_failsafe.param` ↔ doküman bire bir eşleşme testi *(eski v1 Python `52/52` test seti `eski-python-ilk-mimari` dalında arşivlenmiştir)* | **`unittest: 2/2 OK` (Unit Verified)** |
 
 ---
 

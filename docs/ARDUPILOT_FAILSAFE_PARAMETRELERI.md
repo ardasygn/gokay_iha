@@ -2,16 +2,16 @@
 
 Bu doküman, görev bilgisayarı (Raspberry Pi 4) üzerinde çalışan Saf C11 güvenlik süreci (`gokay_safetyd`) veya C++20 MAVLink köprüsü (`pixhawk_mavlink`) tamamen çökse bile **Pixhawk 6C (ArduCopter)** otopilotunun kendi donanımı üzerinde devreye alacağı **3. ve son güvenlik katmanı** parametrelerini ve birleşik **Failsafe Karar Matrisi**ni tanımlar.
 
-> **Donanım Dayanağı ([PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx) & [ee info.txt](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/ee%20info.txt)):**
+> **Donanım Dayanağı ([PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx) & [ee info.txt](../elektronik%20devre%20bilgi/ee%20info.txt)):**
 > - **Gövde & İtki:** **4 aktif + 2 yedek Hobbywing X8 G2** Quadcopter X (`FRAME_CLASS=1`, `FRAME_TYPE=1`, 28 kg MTOW)
 > - **Batarya & Güç:** `12S8P` Aspilsan INR18650A28 (`96 aktif + 48 yedek` hücre, `44.4 V` nominal, `22400 mAh` = `22.4 Ah`), `Matek FCHUB-12S V2` PDB, `Matek MikroBEC 5V/12V`
 > - **Kumanda & Telemetri:** `Radiomaster Boxer CC2500` + İHA tarafı RC alıcı, `Holybro SiK Telemetry Radio V3`, Pixhawk `TELEM2` ↔ RPi 4 `/dev/ttyAMA0` (`921600`)
 > - **Modüler Faydalı Yük:** Ortak `PAYLOAD_ACTUATOR_SAFE` güvenli aktüatör kilidi (`SERVO9` varsayılan `1100 PWM`)
-> - **Doğruluk Notu:** Değerler C11/C++20 mimari hedefleri ve BOM teknik verilerine göre [gokay_failsafe.param](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/ardupilot/gokay_failsafe.param) ile `%100` eşlenmiştir; uçuş öncesi pervanesiz bench doğrulaması (`TODO(takım): sahada doğrula`) gereklidir.
+> - **Doğruluk Notu:** Değerler C11/C++20 mimari hedefleri ve BOM teknik verilerine göre [gokay_failsafe.param](../config/ardupilot/gokay_failsafe.param) ile `%100` eşlenmiştir; uçuş öncesi pervanesiz bench doğrulaması (`TODO(takım): sahada doğrula`) gereklidir.
 
 > [!WARNING]
-> **KRİTİK GÜÇ HATTı UYARISI (`2× XR 6S 30A` BMS):**  
-> BOM içinde yer alan `2× XR 6S 30A` BMS modülünün **`30 A` sürekli deşarj akımı sınırı**, 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in gerçek hover/tırmanış akımının (`~70–140+ A`) çok altındadır. Ana propulsion deşarj hattında `30 A` BMS kullanımı **uçuş ortası ani güç kesintisi ve kırım riski** taşır. `XR 6S 30A` BMS **yalnızca şarj ve hücre dengeleme** için kullanılmalı ya da ana deşarj hattında yüksek akımlı PDB/sigorta üzerinden bypass edilmelidir/değiştirilmelidir.
+> **AÇIK DONANIM BLOKERİ — GÜÇ HATTI UYARISI (`2× XR 6S 30A` BMS):**  
+> BOM içinde yer alan `2× XR 6S 30A` BMS modülünün **`30 A` sürekli deşarj akımı sınırı**, 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in gerçek hover/tırmanış akımının (`~70–140+ A`) çok altındadır. Üstelik `sema1.png` ve `sema2.png` çizimleri BMS bağlantı topolojisini göstermemektedir. Ana propulsion deşarj hattında `30 A` BMS kullanımı **uçuş ortası ani güç kesintisi ve kırım riski** taşır; bağlantı topolojisi varsayılmamalı, elektrik ekibinin şema + fiziksel bench doğrulaması tamamlanmadan hiçbir enerjili motor testi yapılmamalıdır.
 
 ---
 
@@ -35,7 +35,7 @@ Bu doküman, görev bilgisayarı (Raspberry Pi 4) üzerinde çalışan Saf C11 g
 
 ## 2. ArduCopter Parametre Tablosu (`config/ardupilot/gokay_failsafe.param` %100 Eşlenik)
 
-> Aşağıdaki tablodaki **her parametre adı ve sayısal değeri**, [gokay_failsafe.param](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/ardupilot/gokay_failsafe.param) dosyası ile `scripts/verify_ardupilot_params.py` tarafından otomatik olarak bire bir doğrulanır.
+> Aşağıdaki tablodaki **her parametre adı ve sayısal değeri**, [gokay_failsafe.param](../config/ardupilot/gokay_failsafe.param) dosyası ile `scripts/verify_ardupilot_params.py` tarafından otomatik olarak bire bir doğrulanır.
 
 ### 2.1 Gövde, TELEM2 Seri Hat ve Acil Durdurma
 
@@ -97,6 +97,6 @@ Bu doküman, görev bilgisayarı (Raspberry Pi 4) üzerinde çalışan Saf C11 g
 
 ## 3. Saha Doğrulama Prosedürü (Pervanesiz)
 
-1. `TODO(takım): sahada doğrula` — [gokay_failsafe.param](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/config/ardupilot/gokay_failsafe.param) Pixhawk 6C'ye yüklendikten sonra pervanesiz bench ortamında `gokay_safetyd` ve `pixhawk_mavlink` ile `TELEM2` (`921600`) iletişimi, `SIGSTOP` (`<= 200 ms`) sonrası `LOITER` geçişi doğrulanmalıdır.
+1. `TODO(takım): sahada doğrula` — [gokay_failsafe.param](../config/ardupilot/gokay_failsafe.param) Pixhawk 6C'ye yüklendikten sonra pervanesiz bench ortamında `gokay_safetyd` ve `pixhawk_mavlink` ile `TELEM2` (`921600`) iletişimi, `SIGSTOP` (`<= 200 ms`) sonrası `LOITER` geçişi doğrulanmalıdır.
 2. `TODO(takım): sahada doğrula` — `Radiomaster Boxer CC2500` kapatılarak `FS_THR_ENABLE=1` (`<= 975`) tetiklenmesi, `RC8_OPTION=31` motor kesme anahtarı ve `SERVO9` çıkışının `1100 PWM`'de kilitli kaldığı servo-tester/osilaskop ile ölçülmelidir.
 3. `TODO(takım): sahada doğrula` — `XR 6S 30A` BMS modüllerinin ana propulsion deşarj hattından izole edildiği veya yüksek akımlı çözümle değiştirildiği güç testinde doğrulanmalıdır.

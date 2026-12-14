@@ -1,7 +1,7 @@
 # GÖKAY İHA — Native (C11 / C++20) Geçiş ve Mimari Rehberi
 
 > [!IMPORTANT]
-> Bu belge, GÖKAY İHA uçuş bilgisayarı (**Raspberry Pi 4**) yazılımının Python tabanından **hibrit C11 / C++20** tabanlı gerçek zamanlı (native) mimariye geçişindeki kesinleştirilmiş teknik kuralları, dil ve ABI sınırlarını, çekirdek dağılımını, haberleşme mimarisini, kamera/görüntü standartlarını ve ARM64 derleme/CI politikasını tanımlar. Tüm alt bileşenler için bu belge ile birlikte [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/gökay-safe/docs/IPC_CONTRACT.md) ve [ARCHITECTURE_DECISIONS.md](file:///c:/Users/Arda/Desktop/gökay-safe/docs/ARCHITECTURE_DECISIONS.md) bağlayıcıdır.
+> Bu belge, GÖKAY İHA uçuş bilgisayarı (**Raspberry Pi 4**) yazılımının Python tabanından **hibrit C11 / C++20** tabanlı gerçek zamanlı (native) mimariye geçişindeki kesinleştirilmiş teknik kuralları, dil ve ABI sınırlarını, çekirdek dağılımını, haberleşme mimarisini, kamera/görüntü standartlarını ve ARM64 derleme/CI politikasını tanımlar. Tüm alt bileşenler için bu belge ile birlikte [IPC_CONTRACT.md](./IPC_CONTRACT.md) ve [ARCHITECTURE_DECISIONS.md](./ARCHITECTURE_DECISIONS.md) bağlayıcıdır.
 
 > [!NOTE]
 > Bu belgede yer alan tüm frekans, gecikme, jitter, FPS, sıcaklık ve CPU/RAM sayıları **garanti edilen değerler değil, gerçek Raspberry Pi 4 + Pixhawk 6C donanımı üzerinde doğrulanacak mühendislik hedefleridir**. Masaüstü (`ctest`) veya SITL/HIL doğrulaması gerçek uçuşa elverişlilik anlamına gelmez; uçuşa elverişlilik yalnızca aşamalı saha test kapıları ile kanıtlanır.
@@ -27,8 +27,8 @@
 2. **Tüm Diğer RPi 4 Uçuş, Sensör, Haberleşme, Video ve Görüntü Modülleri — C++20:**
    * `core/`, `algorithms/`, `control/`, `sensors/`, `mavlink/`, `rf/`, `storage/` (`libsqlite3` üzerinde RAII), `video/` (GStreamer C API üzerinde RAII), `vision/` (NCNN + OpenCV) ve `runtime/` başlatıcısı **C++20** ile yazılır.
    * Düşük seviye C kütüphaneleri (`libsqlite3`, `libcamera`/GStreamer, `termios`, POSIX soketleri, `MAVLink c_library_v2`) C++20 RAII sarmalayıcılarıyla yönetilir; gereksiz manuel bellek hataları önlenir.
-3. **Geliştirme PC'si — Python 3.12 (ve YKİ — C# .NET):**
-   * `simulation/`, `tests/` (SITL/sistem entegrasyon testleri) ve `scripts/` (raporlama, benchmark ve karar açıklayıcı betikler) **yalnızca geliştirme PC'sinde Python** olarak kalır; Raspberry Pi 4 uçuş ortamında Python çalıştırılmaz.
+3. **Geliştirme PC'si — Python 3.12 Doğrulama & YKİ — C# .NET:**
+   * Aktif `main` / `native-c-cpp` dalı temiz C11/C++20 CMake yığınıdır (`cpp/tests/`, 20 CTest hedefi); Python yalnızca ArduPilot `.param` parite doğrulamasında (`scripts/verify_ardupilot_params.py` ve `tests/test_ardupilot_params.py`, `2/2 OK`) kullanılır. Eski v1 Python prototipinin tüm dosyaları (`runtime/`, `control/`, `core/`, `simulation/`, eski `tests/` ve `scripts/`) **`eski-python-ilk-mimari`** dalında arşivlenmiştir; Raspberry Pi 4 uçuş ortamında Python çalıştırılmaz.
    * Yer Kontrol İstasyonu (YKİ) uygulamaları: `apps/aikamera/` (WPF C# `.NET 9`) ve `apps/GokayNavControl/` (`.NET MAUI`).
 
 ### 2.2 C11 / C++20 Ortak ABI Sınır Kuralları
@@ -37,7 +37,7 @@
 * **Tek Ortak ABI Başlığı:** `c/include/gokay/shm_abi.h` (`#ifdef __cplusplus extern "C" { #endif` korumalı).
 * **Sabit Düzen:** Yapılarda yalnızca `<stdint.h>` sabit genişlikli tipleri (`uint8_t`, `uint16_t`, `uint32_t`, `int32_t`, `uint64_t`) ve açık dolgu (`_pad`) alanları kullanılır; `#pragma pack(1)` **yasaktır**; `bool`, derleyiciye bağlı `enum` boyutları veya C++ sınıfları ABI yapısına konmaz.
 * **Hizalama ve Doğrulama:** Yapılar `alignas(8)` veya önbellek satırı izolasyonu gereken kontrol başlıklarında `alignas(64)` hizalanır; her iki dilde de `sizeof` ve `offsetof` için `_Static_assert` / `static_assert` zorunludur.
-* **Atomik Erişim Köprüsü:** C11 `<stdatomic.h>` `_Atomic` tipleri doğrudan C++20 başlığına açılmaz. Paylaşımlı kontrol kelimeleri düz `uint32_t` / `uint64_t` olarak tanımlanır ve C11 ile derlenen ince atomik erişim katmanı (`c/include/gokay/shm_atomic_ops.h` + `c/src/shm_atomic_ops.c`, `extern "C"` bağlantılı) veya `std::atomic_ref<uint32_t>::is_always_lock_free` doğrulaması üzerinden erişilir (ayrıntılar: [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/gökay-safe/docs/IPC_CONTRACT.md)).
+* **Atomik Erişim Köprüsü:** C11 `<stdatomic.h>` `_Atomic` tipleri doğrudan C++20 başlığına açılmaz. Paylaşımlı kontrol kelimeleri düz `uint32_t` / `uint64_t` olarak tanımlanır ve C11 ile derlenen ince atomik erişim katmanı (`c/include/gokay/shm_atomic_ops.h` + `c/src/shm_atomic_ops.c`, `extern "C"` bağlantılı) veya `std::atomic_ref<uint32_t>::is_always_lock_free` doğrulaması üzerinden erişilir (ayrıntılar: [IPC_CONTRACT.md](./IPC_CONTRACT.md)).
 
 ---
 
@@ -68,7 +68,7 @@ Pixhawk 6C TELEM2 hattında paket çarpışmasını önlemek için tek-yazıcı 
 
 ## 4. Hibrit IPC Mimarisi Özeti
 
-> Tüm bellek düzenleri, CRC32 kapsamı, kanal ID'leri ve kurtarma kuralları [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/gökay-safe/docs/IPC_CONTRACT.md) belgesinde normatif olarak tanımlanmıştır.
+> Tüm bellek düzenleri, CRC32 kapsamı, kanal ID'leri ve kurtarma kuralları [IPC_CONTRACT.md](./IPC_CONTRACT.md) belgesinde normatif olarak tanımlanmıştır.
 
 * **Tekil Taşıma Sahipliği:** Her veri kanalının tek bir birincil taşıma mekanizması vardır; aynı veri hem POSIX SHM hem ZeroMQ üzerinden çift yayınlanmaz.
 * **POSIX SHM (`/dev/shm/gokay_*`) — Zaman-Kritik & Yüksek Frekanslı Yol (Sıfır ZeroMQ):**
@@ -94,7 +94,7 @@ Pixhawk 6C TELEM2 hattında paket çarpışmasını önlemek için tek-yazıcı 
 | `docs/SAFETY_C_DAEMON_DESIGN.md` | `c/safety_daemon/gokay_safetyd.c` | `200 Hz` `SCHED_FIFO(80)` bağımsız güvenlik daemon'ı, `/dev/watchdog`, röle GPIO, Durum A/B UART tahkimi |
 | `core/messages.py` (güvenlik/SHM ABI) | `c/include/gokay/shm_abi.h`, `c/include/gokay/shm_atomic_ops.h`, `c/src/shm_atomic_ops.c` | C11/C++20 ortak sabit genişlikli SHM yapıları, CRC32, Wait-Free Triple Buffer & SPSC Ring Buffer atomik işlemleri |
 
-### B. C++20 Hedefine Taşınacak Mevcut Python Modülleri (44 Mevcut Modül: 42 -> C++20, 1 Birleştirme, 1 PC-Only)
+### B. Tarihsel Python v1 -> Native C++20 Dönüşüm Haritası (v1 Python `eski-python-ilk-mimari` Dalında Arşivlenmiştir)
 | Mevcut Python Dosyası | Önerilen Hedef C++20 Modülü | Not |
 | :--- | :--- | :--- |
 | `sensors/base.py`, `gps_sensor.py`, `lidar_sensor.py`, `battery_sensor.py`, `motor_sensor.py`, `radar_sensor.py` (6) | `cpp/src/sensors/telemetry_sensors.cpp`, `cpp/src/sensors/radar_uart.cpp` | `TFmini-S`/`TF02-Pro` (`0x59 0x59`) + MAVLink sensörleri -> SHM |
@@ -114,13 +114,12 @@ Pixhawk 6C TELEM2 hattında paket çarpışmasını önlemek için tek-yazıcı 
 | `algorithms/base.py`, `autonomous_nav.py`, `collision_avoidance.py`, `pilot_override.py`, `precision_landing.py` (5) | `cpp/src/algorithms/*.cpp` | Sistematik tarama, yanal kaçış vektörü, PD hassas iniş |
 | `config/settings.py`, `config/endpoints.py` (2) | `cpp/include/gokay/config.hpp` + çalışma zamanı profilleri | Saha / SITL / donanım yapılandırmaları |
 
-### C. Geliştirme PC'sinde Python Olarak Kalacak Dosyalar ve Emeklilik Kuralı
-* `simulation/` (`camera_renderer.py`, `gazebo_mission.py`, `gazebo_multiprocess.py`, `gokay_random_item.py`, `sitl_profile.py`)
-* `tests/` (`test_unit_components.py`, `test_preflight_scenarios.py`, `test_mission_autonomy.py`, `test_realtime_and_multiprocess.py`, `test_hardware_mavlink_hil.py`, `test_gazebo_sitl_mode.py`)
-* `scripts/` (`benchmark_performance.py`, `explain_flight_decisions.py`, `flight_report.py`, `hardware_bench_verify.py`, `verify_sensor_fusion.py`, `.bat`/`.sh` başlatıcılar)
+### C. Eski Python v1 Araçlarının Arşivlenmesi (`eski-python-ilk-mimari`) ve Aktif Doğrulama
+* Eski v1 Python simülasyon/test/betik paketleri (`simulation/*`, `tests/test_unit_components.py`, `test_preflight_scenarios.py`, `test_mission_autonomy.py`, `test_realtime_and_multiprocess.py`, `test_hardware_mavlink_hil.py`, `test_gazebo_sitl_mode.py`, `scripts/benchmark_performance.py`, `explain_flight_decisions.py`, `flight_report.py`, `hardware_bench_verify.py`, `verify_sensor_fusion.py`) geçiş tamamlandıktan sonra aktif native daldan çıkarılmış ve **`eski-python-ilk-mimari`** dalında arşivlenmiştir.
+* Aktif native dalda doğrulama yalnızca CMake/CTest (`cpp/tests/`, 20 hedef) ve `tests/test_ardupilot_params.py` (`2/2 OK`, `scripts/verify_ardupilot_params.py`) ile yürütülür.
 
-> [!WARNING]
-> **Python Silme Bağımlılık Kuralı (Issue #15):** Mevcut durumda `simulation/`, `tests/` ve `scripts/` içindeki tüm Python dosyaları ile `.github/workflows/tests.yml`, silinmesi planlanan `runtime/`, `core/`, `control/`, `algorithms/`, `vision/`, `sensors/`, `mavlink/`, `rf/`, `video/`, `storage/` ve `drivers/` paketlerini doğrudan `import` etmektedir. Bu nedenle C++ test eşdeğerleri (`ctest`) tamamlanmadan ve `simulation/` + `scripts/` doğrudan C++ ikilileri / saf SQLite `.db` şeması üzerinden çalışacak şekilde ayrıştırılmadan **eski Python klasörleri kaba biçimde silinmeyecektir**.
+> [!NOTE]
+> **Python Emekliliği Tamamlandı (Issue #15):** RPi 4 hedefinde `0` Python uçuş süreci kuralı aktiftir; eski Python uçuş paketleri aktif daldan temizlenmiş ve tarihsel referans olarak `eski-python-ilk-mimari` dalında korunmaktadır.
 
 ---
 
@@ -147,11 +146,11 @@ Depodaki `elektronik devre bilgi/` (`PARÇA.docx`, `ee info.txt`, `sema1.png`, `
 1. **NFC Donanımı BOM'da Yoktur:** `mode1/mode2/mode3` etiket okuma gereksinimi için fiziksel NFC okuyucu çipi (PN532/RC522/vb.), veri yolu (`I2C`/`SPI`/`UART`) ve pinout BOM'da tanımlı değildir. Yazılımda `IModuleProfile` ve `IModuleIdentityProvider` soyutlamaları yazılır; fiziksel NFC sürücüsü donanım mutabakatı sağlanana kadar donanım kapısında tutulur.
 2. **FLIR Lepton BOM'da Yoktur:** Zorunlu termal kamera kapısı kaldırılır (`GOKAY_HAS_THERMAL=OFF`); kamera optik parametreleri IMX219 (`62.2° x 48.8°`) yerine IMX708 (`66.0° x 41.0°` + kalibre `K, D` + `rot_rpy_deg`) olarak güncellenir.
 3. **Motor Sayısı (4× Aktif Quadcopter + 2× Yedek):** `PARÇA.docx` `Hobbywing X8 G2: 6 (2'si yedek)` belirterek `sema2.png` ile uyumlu **4 aktif motorlu Quadcopter** mimarisini doğrular (`kDefaultMotorCount = 4`). SHM yapısı gelecek genişlemeler için `MAX_ESC_CHANNELS = 8` rezervi korur ve `.param` (`FRAME_CLASS`/`FRAME_TYPE`) mutabakatı zorunludur.
-4. **Altimetre / Engel (TFmini-S + HereFlow vs 24 GHz Radar / 360° LiDAR):** BOM'da `Benewake TFmini-S / TF02-Pro` (`0x59 0x59` UART/I2C) ve `HereFlow / PMW3901` vardır; 24 GHz radar ve 360° LiDAR yoktur. Sürücüler `TFmini-S` ve MAVLink `DISTANCE_SENSOR` öncelikli tasarlanır, `SystemFaultMonitor` BOM'da olmayan 360° LiDAR yüzünden sahte `LIDAR_BLINDED` üretmeyecek şekilde güncellenir.
-5. **Güç, Batarya (`XR 6S 30A` BMS Kritik Uyarısı) & RC Alıcı:**
+4. **Altimetre / Engel (TFmini-S + HereFlow vs 24 GHz Radar / 360° LiDAR):** BOM'da `Benewake TFmini-S / TF02-Pro` *(tek nokta mesafe ölçer / rangefinder — **360°/3B LiDAR DEĞİLDİR**; `0x59 0x59` UART/I2C)* ve `HereFlow / PMW3901` vardır; 24 GHz mmWave radar ve 360°/3B LiDAR yoktur. Sürücüler `TFmini-S` ve MAVLink `DISTANCE_SENSOR` öncelikli tasarlanır, `SystemFaultMonitor` BOM'da olmayan 360° LiDAR yüzünden sahte `LIDAR_BLINDED` üretmeyecek şekilde güncellenir.
+5. **Güç, Batarya (`2× XR 6S 30A` BMS AÇIK DONANIM BLOKERİ) & RC Alıcı:**
    * Batarya: **Aspilsan INR18650A28** (`3.7 V`, `2800 mAh` Li-Ion) — `144` hücre (**96 aktif [12S8P]**, 48 yedek) → nominal `44.4 V`, tam şarj `50.4 V`, `22400 mAh` (`~994.6 Wh`).
    * PDB & BEC: **Matek FCHUB-12S V2** PDB + **Matek MikroBEC (5V/12V)** (`1 aktif + 1 yedek`, eski 5V BEC eksiği giderildi; RPi 4 + Pixhawk birleşik 5V akım bütçesi saha testinde doğrulanacaktır) + `12S->9V-12V 2A BEC` (VTX) + `FPV LC Power Filter (12S)`.
-   * **KRİTİK GÜVENLİK UYARISI (`XR 6S 30A` BMS, 2 adet):** `30 A` sürekli akım limiti, 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) çok altındadır ve iki 6S BMS'in 12S seride kullanılması uçuş ortası ani güç kesintisi + MOSFET aşırı gerilim riski taşır. `XR 6S 30A` yalnızca şarj/dengeleme amaçlı kullanılmalı ya da ana itki deşarj hattından bypass edilmeli/yüksek akımlı çözümle değiştirilmelidir.
+   * **AÇIK DONANIM BLOKERİ (`2× XR 6S 30A` BMS):** `PARÇA.docx` `BMS | XR 6S 30A | 2` listeler; `30 A` sürekli akım limiti 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) çok altındadır ve `sema1.png` / `sema2.png` çizimleri **BMS bağlantı topolojisini göstermemektedir**. Bağlantının yalnız şarj veya deşarj hattında olduğu **varsayılmaz**; elektrik ekibinin güncel güç şeması + fiziksel bench doğrulaması olmadan hiçbir enerjili motor testi yapılamaz.
    * RC & Pusula: `ee info.txt` artık `Radiomaster Boxer CC2500 Kumanda (+ İHA tarafı RC Alıcı)` içermektedir (kesin RX protokol/modeli kalibrasyonda yazılacaktır). `PARÇA.docx` içindeki `DAHİLİ PUSULA` yazım hatası düzeltilmiştir.
 6. **Faydalı Yük BOM Durumu:** `Mode1` (Gaz Tespiti), `Mode2` (Zirai İlaçlama) ve `Mode3` (**Arazi Tohumlama**: `EMAX ES08MD II` servo, `Vishay TCST2103`/`ITR9606` yarık optokuplör, `GX12-4` 4-pin konnektör, `MCP1700-3302E` 3.3V LDO, `470pF + 2x100nF` kondansatör, metal film direnç, `12S->5V 3A` UBEC) BOM ile doldurulmuştur. `YG Hattı Korozyon Uzaklaştırma` (`profile_id >= 4`) halen BOM-boş (`UNVERIFIED`) durumdadır.
 

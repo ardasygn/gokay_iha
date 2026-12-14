@@ -20,7 +20,7 @@ GÖKAY İHA native yazılımında tek tip "her şey için ZeroMQ" veya "her şey
    - Kapsam: Düşük frekanslı kontrol düzlemi (`gcs/pilot_cmd`, `mission/control`, `flight_core/status`), asenkron olaylar (`telemetry/safety_events`), karar denetimi (`telemetry/decision_audit`), sistem sağlığı (`telemetry/system_health`), batarya (`telemetry/battery_pdb`), SQLite kara kutu beslemesi (`telemetry/blackbox_snapshot`) ve yalnızca geliştirme PC'sine özel SITL köprüsü (`sitl/telemetry`).
    - **Core 3 Non-Blocking Kuralı:** Core 3 üzerindeki gerçek zamanlı uçuş döngüsü hiçbir zaman ZeroMQ soketine bloklanmaz (`ZMQ_DONTWAIT` / `poll(timeout=0)` ile yalnızca tick başında tüketir).
 4. **Harici Protokoller ve YKİ Gerçeği:**
-   - C# Yer Kontrol İstasyonları ([apps/aikamera](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/apps/aikamera) ve [apps/GokayNavControl](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/apps/GokayNavControl)) `NetMQ`/ZeroMQ **kullanmaz**. YKİ bağlantısı yalnızca **MAVLink v2 UDP `14550`**, **RF Spektrum JSON UDP `14555`** ve **RTSP `8554` / HLS `8888`** üzerindendir.
+   - C# Yer Kontrol İstasyonları ([apps/aikamera](../apps/aikamera) ve [apps/GokayNavControl](../apps/GokayNavControl)) `NetMQ`/ZeroMQ **kullanmaz**. YKİ bağlantısı yalnızca **MAVLink v2 UDP `14550`**, **RF Spektrum JSON UDP `14555`** ve **RTSP `8554` / HLS `8888`** üzerindendir.
 
 > **Performans Notu:** Bu belgede yer alan döngü hızları (`200 Hz` safety daemon, `50–100 Hz` uçuş döngüsü, `25–30 FPS` görüntü takipçisi) ve gecikme sınırları (`< 1 ms` SHM okuma/yazma hedefi) **gerçek Raspberry Pi 4 donanımı üzerinde doğrulanacak hedeflerdir**; masaüstü/SITL ölçümleri gerçek donanım garantisi yerine geçmez.
 
@@ -29,7 +29,7 @@ GÖKAY İHA native yazılımında tek tip "her şey için ZeroMQ" veya "her şey
 ## 2. Bellek Modeli ve Eşzamanlılık Primitifleri
 
 ### 2.1 Geleneksel `SeqLock` Neden Yasaklanmıştır?
-Eski tasarımda ([SAFETY_C_DAEMON_DESIGN.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/SAFETY_C_DAEMON_DESIGN.md) ve Issue #2 taslağı) önerilen klasik `SeqLock` mekanizmasında yalnızca sıra sayacı atomiktir; veri yapısı alanları ise atomik olmayan (non-atomic) yükleme/saklama ile okunur ve yazılır.
+Eski tasarımda ([SAFETY_C_DAEMON_DESIGN.md](./SAFETY_C_DAEMON_DESIGN.md) ve Issue #2 taslağı) önerilen klasik `SeqLock` mekanizmasında yalnızca sıra sayacı atomiktir; veri yapısı alanları ise atomik olmayan (non-atomic) yükleme/saklama ile okunur ve yazılır.
 - **C11 (ISO/IEC 9899:2011 §5.1.2.4) ve C++20 (ISO/IEC 14882:2020 [intro.races]):** Eşzamanlı çalışan iki süreç/iş parçacığı aynı non-atomic bellek konumuna erişiyorsa ve en az biri yazıyorsa bu durum **Data Race** oluşturur ve **Tanımsız Davranıştır (Undefined Behavior — UB)**.
 - Okuyucunun `seq_before != seq_after` görünce yırtılmış okumayı çöpe atması UB'yi ortadan kaldırmaz; derleyici non-atomic okumaları `seq` kontrolünün dışına taşıyabilir veya ThreadSanitizer/UBSan altında başarısız olur.
 - Ayrıca yazıcı süreç `seq` tek sayı iken `SIGKILL` ile ölürse veya preempt edilirse okuyucu spin/retry döngüsüne girer.
