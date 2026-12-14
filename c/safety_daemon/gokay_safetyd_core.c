@@ -163,6 +163,43 @@ static int write_all_nonblocking(int fd, const uint8_t* data, size_t len) {
     return written == len ? 0 : -1;
 }
 
+static void apply_relay_output(gokay_safetyd_ctx_t* ctx, uint8_t desired_energized) {
+    const uint8_t cmd = (desired_energized != 0U) ? 1U : 0U;
+    ctx->relay_cmd_state = cmd;
+    ctx->relay_gpio_state = cmd;
+
+    if (ctx->gpio_hw_attached == 0U || ctx->gpio_ops.set_relay == NULL) {
+        /* No physical GPIO driver attached: NEVER falsely claim HW actuation */
+        ctx->relay_hw_verified = 0U;
+        ctx->relay_hw_actual_state = 0U;
+        return;
+    }
+
+    if (ctx->gpio_ops.set_relay(ctx->gpio_ops.user_data, cmd) != 0) {
+        ctx->fault_flags |= GOKAY_FAULT_GPIO_IO_ERR;
+        ctx->relay_hw_verified = 0U;
+        return;
+    }
+
+    if (ctx->gpio_ops.read_relay != NULL) {
+        uint8_t actual = 0U;
+        if (ctx->gpio_ops.read_relay(ctx->gpio_ops.user_data, &actual) == 0) {
+            ctx->relay_hw_actual_state = (actual != 0U) ? 1U : 0U;
+            ctx->relay_hw_verified = (ctx->relay_hw_actual_state == cmd) ? 1U : 0U;
+            if (ctx->relay_hw_verified == 0U) {
+                ctx->fault_flags |= GOKAY_FAULT_GPIO_IO_ERR;
+            }
+        } else {
+            ctx->relay_hw_verified = 0U;
+            ctx->fault_flags |= GOKAY_FAULT_GPIO_IO_ERR;
+        }
+    } else {
+        /* Write-only backend without readback cannot claim verified HW state */
+        ctx->relay_hw_actual_state = cmd;
+        ctx->relay_hw_verified = 0U;
+    }
+}
+
 static void feed_hw_watchdog(gokay_safetyd_ctx_t* ctx) {
     if (ctx->wdt_fd < 0) {
         return;
@@ -305,6 +342,8 @@ void gokay_safetyd_default_config(gokay_safetyd_config_t* cfg) {
     cfg->target_compid = 1U;
     cfg->enable_uart_takeover = 1U;
     cfg->enable_hw_watchdog = 1U;
+    cfg->allow_sitl_no_hw_watchdog = 0U;
+    cfg->gpio_ops = NULL;
 }
 
 uint64_t gokay_safetyd_monotonic_now_ns(void) {
@@ -338,32 +377,92 @@ void gokay_safetyd_sleep_until_ns(uint64_t target_ns) {
     }
 }
 
-int gokay_safetyd_apply_rt_hardening(int core_id, int fifo_prio, int* out_mlock_ok) {
-    int mlock_ok = 0;
+int gokay_safetyd_is_payload_mask_valid(uint32_t mask) {
+    return ((mask & GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK) == GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK) &&
+           ((mask & ~GOKAY_PAYLOAD_SAFETY_VALID_MASK) == 0U);
+}
+
+int gokay_safetyd_apply_rt_hardening_ex(int core_id,
+                                        int fifo_prio,
+                                        gokay_rt_hardening_status_t* out_status) {
+    gokay_rt_hardening_status_t st;
+    memset(&st, 0, sizeof(st));
+    int rc = 0;
+
     if (mlockall(MCL_CURRENT | MCL_FUTURE) == 0) {
-        mlock_ok = 1;
-    }
-    if (out_mlock_ok != NULL) {
-        *out_mlock_ok = mlock_ok;
+        st.mlock_ok = 1U;
+    } else {
+        st.mlock_ok = 0U;
+        st.mlock_errno = errno;
+        rc = -1;
     }
 
     prefault_stack_64kb();
+    st.stack_prefault_ok = 1U;
 
     if (core_id >= 0) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        CPU_SET(core_id, &set);
-        (void)sched_setaffinity(0, sizeof(set), &set);
+        if (core_id >= (int)CPU_SETSIZE) {
+            st.affinity_ok = 0U;
+            st.affinity_errno = EINVAL;
+            rc = -1;
+        } else {
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            CPU_SET(core_id, &set);
+            if (sched_setaffinity(0, sizeof(set), &set) == 0) {
+                st.affinity_ok = 1U;
+            } else {
+                st.affinity_ok = 0U;
+                st.affinity_errno = errno;
+                rc = -1;
+            }
+        }
+    } else {
+        st.affinity_ok = 1U;
     }
 
     if (fifo_prio > 0) {
         struct sched_param sp;
         memset(&sp, 0, sizeof(sp));
         sp.sched_priority = fifo_prio;
-        (void)sched_setscheduler(0, SCHED_FIFO, &sp);
+        if (sched_setscheduler(0, SCHED_FIFO, &sp) == 0) {
+            st.sched_fifo_ok = 1U;
+        } else {
+            st.sched_fifo_ok = 0U;
+            st.sched_fifo_errno = errno;
+            rc = -1;
+        }
+    } else {
+        st.sched_fifo_ok = 1U;
     }
 
-    return 0;
+    if (out_status != NULL) {
+        *out_status = st;
+    }
+    return rc;
+}
+
+int gokay_safetyd_apply_rt_hardening(int core_id, int fifo_prio, int* out_mlock_ok) {
+    gokay_rt_hardening_status_t st;
+    const int rc = gokay_safetyd_apply_rt_hardening_ex(core_id, fifo_prio, &st);
+    if (out_mlock_ok != NULL) {
+        *out_mlock_ok = (int)st.mlock_ok;
+    }
+    return rc;
+}
+
+void gokay_safetyd_record_rt_status(gokay_safetyd_ctx_t* ctx,
+                                    const gokay_rt_hardening_status_t* status) {
+    if (ctx == NULL || status == NULL) {
+        return;
+    }
+    ctx->rt_status = *status;
+    if (status->mlock_ok == 0U ||
+        status->affinity_ok == 0U ||
+        status->sched_fifo_ok == 0U) {
+        ctx->latched_fault_flags |= GOKAY_FAULT_RT_HARDENING_ERR;
+        ctx->fault_flags |= GOKAY_FAULT_RT_HARDENING_ERR;
+    }
 }
 
 int gokay_safetyd_init(gokay_safetyd_ctx_t* ctx, const gokay_safetyd_config_t* cfg) {
@@ -398,7 +497,26 @@ int gokay_safetyd_init(gokay_safetyd_ctx_t* ctx, const gokay_safetyd_config_t* c
     ctx->status_writer_idx = 1U;
     ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
     ctx->relay_gpio_state = 0U;
+    ctx->relay_cmd_state = 0U;
+    ctx->gpio_hw_attached = 0U;
+    ctx->relay_hw_verified = 0U;
+    ctx->relay_hw_actual_state = 0U;
+    ctx->hw_watchdog_active = 0U;
     ctx->uart_owner_state = GOKAY_UART_OWNER_MAVLINK;
+
+    /* Attach optional physical GPIO safety output backend (zero malloc) */
+    if (ctx->cfg.gpio_ops != NULL && ctx->cfg.gpio_ops->set_relay != NULL) {
+        ctx->gpio_ops = *ctx->cfg.gpio_ops;
+        if (ctx->gpio_ops.init == NULL || ctx->gpio_ops.init(ctx->gpio_ops.user_data) == 0) {
+            ctx->gpio_hw_attached = 1U;
+            apply_relay_output(ctx, 0U);
+        } else {
+            ctx->gpio_hw_attached = 0U;
+            ctx->relay_hw_verified = 0U;
+            ctx->latched_fault_flags |= GOKAY_FAULT_GPIO_IO_ERR;
+            ctx->fault_flags |= GOKAY_FAULT_GPIO_IO_ERR;
+        }
+    }
 
     const size_t triple_bytes =
         sizeof(gokay_shm_triple_hdr_t) +
@@ -456,8 +574,24 @@ int gokay_safetyd_init(gokay_safetyd_ctx_t* ctx, const gokay_safetyd_config_t* c
                                           &ctx->map_hb);
     }
 
-    if (ctx->cfg.enable_hw_watchdog != 0U && ctx->cfg.watchdog_device[0] != '\0') {
-        ctx->wdt_fd = open(ctx->cfg.watchdog_device, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (ctx->cfg.enable_hw_watchdog != 0U) {
+        if (ctx->cfg.watchdog_device[0] != '\0') {
+            ctx->wdt_fd = open(ctx->cfg.watchdog_device, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        }
+        if (ctx->wdt_fd >= 0) {
+            ctx->hw_watchdog_active = 1U;
+        } else {
+            ctx->hw_watchdog_active = 0U;
+            ctx->latched_fault_flags |= GOKAY_FAULT_WATCHDOG_OPEN_ERR;
+            ctx->fault_flags |= GOKAY_FAULT_WATCHDOG_OPEN_ERR;
+            if (ctx->cfg.allow_sitl_no_hw_watchdog == 0U) {
+                publish_safety_status(ctx, now_ns);
+                gokay_safetyd_shutdown(ctx, 1);
+                return -1;
+            }
+        }
+    } else {
+        ctx->hw_watchdog_active = 0U;
     }
 
     publish_safety_status(ctx, now_ns);
@@ -638,8 +772,8 @@ static void process_safety_state_channel(gokay_safetyd_ctx_t* ctx,
 
 static void handle_uart_case_b_takeover(gokay_safetyd_ctx_t* ctx, int hb_pid_dead) {
     /* 1. Hardware safety lock first (mandatory prior to SIGKILL / UART write) */
-    ctx->relay_gpio_state = 0U;
     ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
+    apply_relay_output(ctx, 0U);
 
     /* 2. Terminate frozen mavlink process and confirm ESRCH before opening UART */
     int process_confirmed_gone = (ctx->known_mavlink_pid <= 1U) ? 1 : hb_pid_dead;
@@ -707,7 +841,7 @@ void gokay_safetyd_step(gokay_safetyd_ctx_t* ctx, uint64_t now_ns) {
         ctx->uart_tx_cooldown_ticks--;
     }
 
-    ctx->fault_flags = GOKAY_FAULT_NONE;
+    ctx->fault_flags = ctx->latched_fault_flags;
     feed_hw_watchdog(ctx);
 
     int hb_fault = 0;
@@ -789,7 +923,7 @@ void gokay_safetyd_step(gokay_safetyd_ctx_t* ctx, uint64_t now_ns) {
         ctx->watchdog_tripped = 1U;
         ctx->last_trip_reason = trip_reason;
         ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
-        ctx->relay_gpio_state = 0U;
+        apply_relay_output(ctx, 0U);
 
         if (hb_fault != 0 && ctx->cfg.enable_uart_takeover != 0U) {
             /* Case B: pixhawk_mavlink frozen/dead -> SIGKILL+ESRCH then UART takeover */
@@ -807,7 +941,7 @@ void gokay_safetyd_step(gokay_safetyd_ctx_t* ctx, uint64_t now_ns) {
         /* Within startup grace waiting for first flight_core state */
         ctx->recovery_valid_ticks = 0U;
         ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
-        ctx->relay_gpio_state = 0U;
+        apply_relay_output(ctx, 0U);
     } else {
         /* Valid healthy tick: require recovery_valid_ticks_req consecutive ticks */
         if (ctx->recovery_valid_ticks < ctx->cfg.recovery_valid_ticks_req) {
@@ -815,7 +949,7 @@ void gokay_safetyd_step(gokay_safetyd_ctx_t* ctx, uint64_t now_ns) {
         }
         if (ctx->recovery_valid_ticks < ctx->cfg.recovery_valid_ticks_req) {
             ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
-            ctx->relay_gpio_state = 0U;
+            apply_relay_output(ctx, 0U);
         } else {
             ctx->watchdog_tripped = 0U;
             ctx->last_trip_reason = GOKAY_TRIP_NONE;
@@ -824,20 +958,22 @@ void gokay_safetyd_step(gokay_safetyd_ctx_t* ctx, uint64_t now_ns) {
             const int valid_mode =
                 (ctx->last_state.active_module_mode >= GOKAY_MODULE_MODE1 &&
                  ctx->last_state.active_module_mode <= GOKAY_MODULE_MODE3);
+            const int mask_valid =
+                gokay_safetyd_is_payload_mask_valid(ctx->last_state.payload_safety_ok_mask);
 
             if (ctx->last_state.is_armed != 0U &&
                 valid_mode != 0 &&
-                ctx->last_state.payload_safety_ok_mask != 0U) {
+                mask_valid != 0) {
                 if (ctx->last_state.request_payload_actuate != 0U) {
                     ctx->interlock_state = GOKAY_INTERLOCK_ACTUATING;
-                    ctx->relay_gpio_state = 1U;
+                    apply_relay_output(ctx, 1U);
                 } else {
                     ctx->interlock_state = GOKAY_INTERLOCK_ARMED_READY;
-                    ctx->relay_gpio_state = 0U;
+                    apply_relay_output(ctx, 0U);
                 }
             } else {
                 ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
-                ctx->relay_gpio_state = 0U;
+                apply_relay_output(ctx, 0U);
             }
         }
     }
@@ -850,12 +986,26 @@ void gokay_safetyd_shutdown(gokay_safetyd_ctx_t* ctx, int unlink_owned_shm) {
         return;
     }
 
+    ctx->interlock_state = GOKAY_INTERLOCK_LOCKED;
+    apply_relay_output(ctx, 0U);
+    if (ctx->gpio_hw_attached != 0U) {
+        if (ctx->gpio_ops.close != NULL) {
+            ctx->gpio_ops.close(ctx->gpio_ops.user_data);
+        }
+        ctx->gpio_hw_attached = 0U;
+        ctx->relay_hw_verified = 0U;
+    }
+
     if (ctx->wdt_fd >= 0) {
         /* Linux watchdog magic close character 'V' stops HW countdown safely */
         const uint8_t magic_close = (uint8_t)'V';
-        (void)write(ctx->wdt_fd, &magic_close, 1U);
+        const ssize_t w = write(ctx->wdt_fd, &magic_close, 1U);
+        if (w < 0) {
+            ctx->fault_flags |= GOKAY_FAULT_WATCHDOG_IO_ERR;
+        }
         close(ctx->wdt_fd);
         ctx->wdt_fd = -1;
+        ctx->hw_watchdog_active = 0U;
     }
 
     if (ctx->uart_fd >= 0) {

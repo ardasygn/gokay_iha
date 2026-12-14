@@ -31,6 +31,32 @@ extern "C" {
 #define GOKAY_FAULT_MAVLINK_HB_TIMEOUT        (1U << 4U)
 #define GOKAY_FAULT_WATCHDOG_IO_ERR           (1U << 5U)
 #define GOKAY_FAULT_MAVLINK_PID_DEAD          (1U << 6U)
+#define GOKAY_FAULT_WATCHDOG_OPEN_ERR         (1U << 7U)
+#define GOKAY_FAULT_RT_HARDENING_ERR          (1U << 8U)
+#define GOKAY_FAULT_GPIO_IO_ERR               (1U << 9U)
+
+/* Pure C11 zero-allocation physical GPIO safety relay driver interface.
+ * When no physical libgpiod/hardware driver is attached (default NULL),
+ * gokay_safetyd leaves gpio_hw_attached = 0 and relay_hw_verified = 0 so
+ * software interlock state NEVER falsely claims physical relay actuation. */
+typedef struct {
+    void* user_data;
+    int (*init)(void* user_data);
+    int (*set_relay)(void* user_data, uint8_t energized);
+    int (*read_relay)(void* user_data, uint8_t* out_energized);
+    void (*close)(void* user_data);
+} gokay_gpio_ops_t;
+
+/* Detailed result flags for RT hardening (Core affinity, SCHED_FIFO, mlockall). */
+typedef struct {
+    uint8_t affinity_ok;
+    uint8_t sched_fifo_ok;
+    uint8_t mlock_ok;
+    uint8_t stack_prefault_ok;
+    int     affinity_errno;
+    int     sched_fifo_errno;
+    int     mlock_errno;
+} gokay_rt_hardening_status_t;
 
 /* Last trip reasons */
 #define GOKAY_TRIP_NONE                       0U
@@ -58,6 +84,8 @@ typedef struct {
     uint8_t  target_compid;
     uint8_t  enable_uart_takeover;
     uint8_t  enable_hw_watchdog;
+    uint8_t  allow_sitl_no_hw_watchdog; /* 0=fail-closed if HW WDT open fails, 1=SITL/test opt-out */
+    const gokay_gpio_ops_t* gpio_ops;   /* NULL = software-only (gpio_hw_attached=0) */
 } gokay_safetyd_config_t;
 
 typedef struct {
@@ -99,6 +127,7 @@ typedef struct {
 
     uint32_t known_mavlink_pid;
     uint32_t fault_flags;
+    uint32_t latched_fault_flags;
     uint32_t last_trip_reason;
     uint32_t recovery_valid_ticks;
     uint32_t override_cooldown_ticks;
@@ -110,7 +139,12 @@ typedef struct {
     uint8_t  seen_hb_ever;
     uint8_t  watchdog_tripped;
     uint8_t  interlock_state;
-    uint8_t  relay_gpio_state;
+    uint8_t  relay_gpio_state;       /* Software commanded relay state: 0=LOW(SAFE), 1=HIGH(ACTIVE) */
+    uint8_t  relay_cmd_state;        /* Explicit alias of software commanded relay state */
+    uint8_t  gpio_hw_attached;       /* 1 ONLY when physical GPIO driver initialized; 0 by default */
+    uint8_t  relay_hw_verified;      /* 1 ONLY when HW GPIO write+readback verified; 0 if unattached */
+    uint8_t  relay_hw_actual_state;  /* Last readback from physical GPIO driver (0 if unattached) */
+    uint8_t  hw_watchdog_active;     /* 1 ONLY when wdt_fd >= 0; 0 otherwise */
     uint8_t  uart_owner_state;
     uint8_t  armed_mode_latched;
     uint8_t  armed_latched_mode;
@@ -119,8 +153,10 @@ typedef struct {
     uint8_t  mav_tx_seq;
     uint8_t  last_override_pushed;
 
-    gokay_safety_state_t  last_state;
-    gokay_mavlink_hb_t    last_hb;
+    gokay_gpio_ops_t              gpio_ops;
+    gokay_rt_hardening_status_t   rt_status;
+    gokay_safety_state_t          last_state;
+    gokay_mavlink_hb_t            last_hb;
 } gokay_safetyd_ctx_t;
 
 void gokay_safetyd_default_config(gokay_safetyd_config_t* cfg);
@@ -130,9 +166,28 @@ void gokay_safetyd_sleep_until_ns(uint64_t target_ns);
 /**
  * Apply Core affinity (default Core 3), SCHED_FIFO priority (default 80),
  * mlockall(MCL_CURRENT | MCL_FUTURE), and 64 KB stack pre-faulting.
- * Returns 0 on success; non-fatal in unprivileged containers (reports out_mlock_ok).
+ * Populates out_status with individual step outcomes and returns 0 ONLY if
+ * all requested RT hardening operations succeeded; returns -1 on any failure.
+ */
+int gokay_safetyd_apply_rt_hardening_ex(int core_id,
+                                        int fifo_prio,
+                                        gokay_rt_hardening_status_t* out_status);
+
+/**
+ * Legacy wrapper returning 0 ONLY if all requested RT hardening steps succeeded
+ * (non-zero on failure) and reporting mlockall outcome via out_mlock_ok.
  */
 int gokay_safetyd_apply_rt_hardening(int core_id, int fifo_prio, int* out_mlock_ok);
+
+/**
+ * Records RT hardening outcome on ctx; latches GOKAY_FAULT_RT_HARDENING_ERR if
+ * any requested step failed.
+ */
+void gokay_safetyd_record_rt_status(gokay_safetyd_ctx_t* ctx,
+                                    const gokay_rt_hardening_status_t* status);
+
+/** Strict payload safety bitmask validation using GOKAY_PAYLOAD_SAFETY_* constants. */
+int gokay_safetyd_is_payload_mask_valid(uint32_t mask);
 
 int gokay_safetyd_init(gokay_safetyd_ctx_t* ctx, const gokay_safetyd_config_t* cfg);
 void gokay_safetyd_step(gokay_safetyd_ctx_t* ctx, uint64_t now_ns);

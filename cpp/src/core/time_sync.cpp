@@ -1,64 +1,72 @@
 #include "gokay/time_sync.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <vector>
 
 namespace gokay {
 
 namespace {
 
-constexpr std::size_t kMaxSkewHistory = 10000U;
 constexpr uint64_t kNsPerMs = 1'000'000ULL;
 
-std::size_t sensor_index(SyncSensor s) noexcept {
+constexpr std::size_t sensor_index(SyncSensor s) noexcept {
     return static_cast<std::size_t>(s);
 }
 
 }  // namespace
 
 TimeSynchronizer::TimeSynchronizer(TimeSyncConfig cfg, CentroidTransformEngine tf_engine)
-    : cfg_(cfg), tf_engine_(std::move(tf_engine)) {}
+    : cfg_(cfg),
+      tf_engine_(std::move(tf_engine)),
+      standby_5hz_(cfg.standby_5hz) {
+    for (auto& off : clock_offsets_ns_) {
+        off.store(0, std::memory_order_relaxed);
+    }
+}
 
 void TimeSynchronizer::set_sensor_clock_offset_ms(SyncSensor sensor, double offset_ms) noexcept {
     if (!std::isfinite(offset_ms)) {
         return;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    clock_offsets_ns_[sensor_index(sensor)] =
-        static_cast<int64_t>(std::llround(offset_ms * static_cast<double>(kNsPerMs)));
+    clock_offsets_ns_[sensor_index(sensor)].store(
+        static_cast<int64_t>(std::llround(offset_ms * static_cast<double>(kNsPerMs))),
+        std::memory_order_relaxed);
 }
 
 double TimeSynchronizer::sensor_clock_offset_ms(SyncSensor sensor) const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return static_cast<double>(clock_offsets_ns_[sensor_index(sensor)]) /
+    return static_cast<double>(clock_offsets_ns_[sensor_index(sensor)].load(std::memory_order_relaxed)) /
            static_cast<double>(kNsPerMs);
 }
 
 void TimeSynchronizer::set_standby_5hz(bool standby) noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    cfg_.standby_5hz = standby;
+    standby_5hz_.store(standby, std::memory_order_relaxed);
 }
 
 bool TimeSynchronizer::is_standby_5hz() const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return cfg_.standby_5hz;
+    return standby_5hz_.load(std::memory_order_relaxed);
+}
+
+uint64_t TimeSynchronizer::effective_max_age_ns_for(const TimeSyncConfig& cfg,
+                                                    bool standby_5hz,
+                                                    SyncSensor sensor) noexcept {
+    uint64_t active_ms = 150ULL;
+    switch (sensor) {
+        case SyncSensor::Vision: active_ms = cfg.active_max_age_vision_ms; break;
+        case SyncSensor::Gps: active_ms = cfg.active_max_age_gps_ms; break;
+        case SyncSensor::Radar: active_ms = cfg.active_max_age_radar_ms; break;
+        case SyncSensor::Motors: active_ms = cfg.active_max_age_motors_ms; break;
+        case SyncSensor::Lidar: active_ms = cfg.active_max_age_lidar_ms; break;
+    }
+    return config::effective_sensor_max_age_ms(active_ms, standby_5hz) * kNsPerMs;
 }
 
 uint64_t TimeSynchronizer::effective_max_age_ns(SyncSensor sensor) const noexcept {
-    uint64_t active_ms = 150ULL;
-    switch (sensor) {
-        case SyncSensor::Vision: active_ms = cfg_.active_max_age_vision_ms; break;
-        case SyncSensor::Gps: active_ms = cfg_.active_max_age_gps_ms; break;
-        case SyncSensor::Radar: active_ms = cfg_.active_max_age_radar_ms; break;
-        case SyncSensor::Motors: active_ms = cfg_.active_max_age_motors_ms; break;
-        case SyncSensor::Lidar: active_ms = cfg_.active_max_age_lidar_ms; break;
-    }
-    return config::effective_sensor_max_age_ms(active_ms, cfg_.standby_5hz) * kNsPerMs;
+    return effective_max_age_ns_for(cfg_, standby_5hz_.load(std::memory_order_relaxed), sensor);
 }
 
 int64_t TimeSynchronizer::offset_ns_for(SyncSensor sensor) const noexcept {
-    return clock_offsets_ns_[sensor_index(sensor)];
+    return clock_offsets_ns_[sensor_index(sensor)].load(std::memory_order_relaxed);
 }
 
 uint64_t TimeSynchronizer::apply_offset_ns(uint64_t ts_ns, int64_t offset_ns) noexcept {
@@ -71,11 +79,11 @@ uint64_t TimeSynchronizer::apply_offset_ns(uint64_t ts_ns, int64_t offset_ns) no
 
 bool TimeSynchronizer::is_fresh(uint64_t sync_ts_ns,
                                 uint64_t sample_ts_ns,
-                                SyncSensor sensor) const noexcept {
+                                uint64_t max_age_ns) noexcept {
     if (sync_ts_ns <= sample_ts_ns) {
         return true;
     }
-    return (sync_ts_ns - sample_ts_ns) <= effective_max_age_ns(sensor);
+    return (sync_ts_ns - sample_ts_ns) <= max_age_ns;
 }
 
 std::optional<SyncedSensorBundle> TimeSynchronizer::synchronize_from_latest(
@@ -86,54 +94,42 @@ std::optional<SyncedSensorBundle> TimeSynchronizer::synchronize_from_latest(
     const std::optional<MotorImu>& motors,
     const std::optional<LidarScan>& lidar,
     bool enforce_tolerance) {
-    int64_t offsets[5]{};
-    bool standby = false;
-    bool lidar_req = false;
-    double tol_ms = 40.0;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (std::size_t i = 0U; i < 5U; ++i) {
-            offsets[i] = clock_offsets_ns_[i];
-        }
-        standby = cfg_.standby_5hz;
-        lidar_req = cfg_.lidar_required;
-        tol_ms = cfg_.tolerance_ms;
-    }
-    (void)standby;  // effective_max_age_ns reads cfg_ cleanly under lock below
+    // Lock-free snapshot of atomic offsets & standby flag (ZERO heap alloc, ZERO locks on hot checks)
+    const bool standby = standby_5hz_.load(std::memory_order_relaxed);
+    const bool lidar_req = cfg_.lidar_required;
+    const double tol_ms = cfg_.tolerance_ms;
 
     // Mandatory sensors: GPS, Radar, Motors
     if (!gps.has_value() || gps->valid == 0U ||
         !radar.has_value() || radar->valid == 0U ||
         !motors.has_value() || motors->valid == 0U) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++dropped_stale_or_missing_;
+        dropped_stale_or_missing_.fetch_add(1ULL, std::memory_order_relaxed);
         return std::nullopt;
     }
 
     GpsRtk adj_gps = *gps;
-    adj_gps.timestamp_ns = apply_offset_ns(gps->timestamp_ns, offsets[sensor_index(SyncSensor::Gps)]);
+    adj_gps.timestamp_ns = apply_offset_ns(gps->timestamp_ns, offset_ns_for(SyncSensor::Gps));
     RadarAlt adj_radar = *radar;
-    adj_radar.timestamp_ns =
-        apply_offset_ns(radar->timestamp_ns, offsets[sensor_index(SyncSensor::Radar)]);
+    adj_radar.timestamp_ns = apply_offset_ns(radar->timestamp_ns, offset_ns_for(SyncSensor::Radar));
     MotorImu adj_motors = *motors;
     adj_motors.timestamp_ns =
-        apply_offset_ns(motors->timestamp_ns, offsets[sensor_index(SyncSensor::Motors)]);
+        apply_offset_ns(motors->timestamp_ns, offset_ns_for(SyncSensor::Motors));
 
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!is_fresh(sync_ts_ns, adj_gps.timestamp_ns, SyncSensor::Gps) ||
-            !is_fresh(sync_ts_ns, adj_radar.timestamp_ns, SyncSensor::Radar) ||
-            !is_fresh(sync_ts_ns, adj_motors.timestamp_ns, SyncSensor::Motors)) {
-            ++dropped_stale_or_missing_;
-            return std::nullopt;
-        }
+    if (!is_fresh(sync_ts_ns, adj_gps.timestamp_ns,
+                  effective_max_age_ns_for(cfg_, standby, SyncSensor::Gps)) ||
+        !is_fresh(sync_ts_ns, adj_radar.timestamp_ns,
+                  effective_max_age_ns_for(cfg_, standby, SyncSensor::Radar)) ||
+        !is_fresh(sync_ts_ns, adj_motors.timestamp_ns,
+                  effective_max_age_ns_for(cfg_, standby, SyncSensor::Motors))) {
+        dropped_stale_or_missing_.fetch_add(1ULL, std::memory_order_relaxed);
+        return std::nullopt;
     }
 
-    std::vector<uint64_t> timestamps{
-        adj_gps.timestamp_ns,
-        adj_radar.timestamp_ns,
-        adj_motors.timestamp_ns,
-    };
+    std::array<uint64_t, 5U> timestamps{};
+    std::size_t ts_count = 0U;
+    timestamps[ts_count++] = adj_gps.timestamp_ns;
+    timestamps[ts_count++] = adj_radar.timestamp_ns;
+    timestamps[ts_count++] = adj_motors.timestamp_ns;
 
     // Vision is strictly non-blocking: missing or stale vision produces safe empty target
     VisionTarget adj_vision{};
@@ -141,12 +137,12 @@ std::optional<SyncedSensorBundle> TimeSynchronizer::synchronize_from_latest(
     if (vision.has_value() && vision->valid != 0U) {
         VisionTarget cand = *vision;
         cand.publish_ts_ns =
-            apply_offset_ns(vision->publish_ts_ns, offsets[sensor_index(SyncSensor::Vision)]);
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (is_fresh(sync_ts_ns, cand.publish_ts_ns, SyncSensor::Vision)) {
+            apply_offset_ns(vision->publish_ts_ns, offset_ns_for(SyncSensor::Vision));
+        if (is_fresh(sync_ts_ns, cand.publish_ts_ns,
+                     effective_max_age_ns_for(cfg_, standby, SyncSensor::Vision))) {
             adj_vision = cand;
             vision_available = true;
-            timestamps.push_back(cand.publish_ts_ns);
+            timestamps[ts_count++] = cand.publish_ts_ns;
         }
     }
     if (!vision_available) {
@@ -163,36 +159,38 @@ std::optional<SyncedSensorBundle> TimeSynchronizer::synchronize_from_latest(
     if (lidar.has_value() && lidar->valid != 0U) {
         LidarScan cand = *lidar;
         cand.timestamp_ns =
-            apply_offset_ns(lidar->timestamp_ns, offsets[sensor_index(SyncSensor::Lidar)]);
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (is_fresh(sync_ts_ns, cand.timestamp_ns, SyncSensor::Lidar)) {
+            apply_offset_ns(lidar->timestamp_ns, offset_ns_for(SyncSensor::Lidar));
+        if (is_fresh(sync_ts_ns, cand.timestamp_ns,
+                     effective_max_age_ns_for(cfg_, standby, SyncSensor::Lidar))) {
             adj_lidar = cand;
             lidar_available = true;
-            timestamps.push_back(cand.timestamp_ns);
+            timestamps[ts_count++] = cand.timestamp_ns;
         }
     }
     if (lidar_req && !lidar_available) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++dropped_stale_or_missing_;
+        dropped_stale_or_missing_.fetch_add(1ULL, std::memory_order_relaxed);
         return std::nullopt;
     }
 
-    const auto [min_it, max_it] = std::minmax_element(timestamps.begin(), timestamps.end());
+    uint64_t min_ts = timestamps[0];
+    uint64_t max_ts = timestamps[0];
+    for (std::size_t i = 1U; i < ts_count; ++i) {
+        min_ts = std::min(min_ts, timestamps[i]);
+        max_ts = std::max(max_ts, timestamps[i]);
+    }
     const double max_skew_ms =
-        static_cast<double>(*max_it - *min_it) / static_cast<double>(kNsPerMs);
+        static_cast<double>(max_ts - min_ts) / static_cast<double>(kNsPerMs);
 
     if (enforce_tolerance && max_skew_ms > tol_ms) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++dropped_skew_;
+        dropped_skew_.fetch_add(1ULL, std::memory_order_relaxed);
         return std::nullopt;
     }
 
-    // Geometric transforms (reject NaN/Inf cleanly)
+    // Geometric transforms (reject NaN/Inf cleanly; zero heap allocation)
     const auto centroid_alt = tf_engine_.compute_centroid_altitude_agl(adj_radar, adj_motors);
     const auto centroid_ned = tf_engine_.compute_centroid_ned_from_gps(adj_gps, adj_motors);
     if (!centroid_alt.has_value() || !centroid_ned.has_value()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ++dropped_stale_or_missing_;
+        dropped_stale_or_missing_.fetch_add(1ULL, std::memory_order_relaxed);
         return std::nullopt;
     }
 
@@ -212,17 +210,18 @@ std::optional<SyncedSensorBundle> TimeSynchronizer::synchronize_from_latest(
         }
     }
 
-    uint64_t bundle_id = 0ULL;
+    const uint64_t bundle_id = bundle_counter_.fetch_add(1ULL, std::memory_order_relaxed) + 1ULL;
+    if (!lidar_available) {
+        partial_no_lidar_.fetch_add(1ULL, std::memory_order_relaxed);
+    }
+
+    // Single short lock to record skew into fixed 256-entry ring buffer (ZERO heap alloc)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        ++bundle_counter_;
-        bundle_id = bundle_counter_;
-        if (skew_samples_ms_.size() >= kMaxSkewHistory) {
-            skew_samples_ms_.pop_front();
-        }
-        skew_samples_ms_.push_back(max_skew_ms);
-        if (!lidar_available) {
-            ++partial_no_lidar_;
+        skew_ring_ms_[skew_ring_head_] = max_skew_ms;
+        skew_ring_head_ = (skew_ring_head_ + 1U) % kSkewRingCapacity;
+        if (skew_ring_count_ < kSkewRingCapacity) {
+            ++skew_ring_count_;
         }
     }
 
@@ -246,26 +245,33 @@ std::optional<SyncedSensorBundle> TimeSynchronizer::synchronize_from_latest(
 }
 
 TimeSyncStats TimeSynchronizer::stats() const {
-    std::lock_guard<std::mutex> lock(mutex_);
     TimeSyncStats out{};
-    out.synced_bundles = bundle_counter_;
-    out.dropped_skew = dropped_skew_;
-    out.dropped_stale_or_missing = dropped_stale_or_missing_;
-    out.partial_no_lidar = partial_no_lidar_;
+    out.synced_bundles = bundle_counter_.load(std::memory_order_relaxed);
+    out.dropped_skew = dropped_skew_.load(std::memory_order_relaxed);
+    out.dropped_stale_or_missing = dropped_stale_or_missing_.load(std::memory_order_relaxed);
+    out.partial_no_lidar = partial_no_lidar_.load(std::memory_order_relaxed);
 
-    if (!skew_samples_ms_.empty()) {
-        std::vector<double> sorted(skew_samples_ms_.begin(), skew_samples_ms_.end());
-        std::sort(sorted.begin(), sorted.end());
-        double sum = 0.0;
-        for (double v : sorted) {
-            sum += v;
+    std::array<double, kSkewRingCapacity> sorted{};
+    std::size_t n = 0U;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        n = skew_ring_count_;
+        for (std::size_t i = 0U; i < n; ++i) {
+            sorted[i] = skew_ring_ms_[i];
         }
-        const std::size_t n = sorted.size();
+    }
+
+    if (n > 0U) {
+        std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(n));
+        double sum = 0.0;
+        for (std::size_t i = 0U; i < n; ++i) {
+            sum += sorted[i];
+        }
         const std::size_t p95_idx = std::min(
             n - 1U, static_cast<std::size_t>(std::ceil(0.95 * static_cast<double>(n))) - 1U);
         out.skew_avg_ms = sum / static_cast<double>(n);
         out.skew_p95_ms = sorted[p95_idx];
-        out.skew_max_ms = sorted.back();
+        out.skew_max_ms = sorted[n - 1U];
     }
     return out;
 }

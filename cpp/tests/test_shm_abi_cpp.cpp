@@ -42,6 +42,9 @@ TEST(ShmAbiCpp, StructSizesAndOffsetsMatchContract) {
     EXPECT_EQ(sizeof(gokay::VisionTarget), 64U);
     EXPECT_EQ(sizeof(gokay::ModuleIdentity), 64U);
     EXPECT_EQ(sizeof(gokay::MavlinkHeartbeat), 64U);
+    EXPECT_EQ(sizeof(gokay_battery_status_t), 64U);
+    EXPECT_EQ(alignof(gokay_battery_status_t), 64U);
+    EXPECT_TRUE(gokay::validate_shm_slot_abi<gokay_battery_status_t>());
 
     EXPECT_EQ(offsetof(gokay::SafetyState, crc32), 60U);
     EXPECT_EQ(offsetof(gokay::SafetyStatus, crc32), 60U);
@@ -54,6 +57,17 @@ TEST(ShmAbiCpp, StructSizesAndOffsetsMatchContract) {
     EXPECT_EQ(offsetof(gokay::VisionTarget, crc32), 60U);
     EXPECT_EQ(offsetof(gokay::ModuleIdentity, crc32), 60U);
     EXPECT_EQ(offsetof(gokay::MavlinkHeartbeat, crc32), 60U);
+    EXPECT_EQ(offsetof(gokay_battery_status_t, crc32), 60U);
+
+    EXPECT_EQ(GOKAY_SHM_BATTERY_STATUS, 0x0DU);
+    EXPECT_EQ(GOKAY_CH_BATTERY_STATUS, 0x0DU);
+    EXPECT_EQ(gokay::config::kShmBatteryStatus, "/gokay_sns_battery");
+    EXPECT_EQ(GOKAY_PAYLOAD_SAFETY_BIT_SENSOR_HEALTH, 1U << 0U);
+    EXPECT_EQ(GOKAY_PAYLOAD_SAFETY_BIT_ACTIVE_MODULE, 1U << 1U);
+    EXPECT_EQ(GOKAY_PAYLOAD_SAFETY_BIT_GEOFENCE_OK, 1U << 2U);
+    EXPECT_EQ(GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK, 1U << 3U);
+    EXPECT_EQ(GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK, 0x0FU);
+    EXPECT_EQ(GOKAY_PAYLOAD_SAFETY_VALID_MASK, 0x0FU);
 }
 
 TEST(ShmAbiCpp, ConfigConstantsMatchArchitectureSpec) {
@@ -97,6 +111,20 @@ TEST(ShmAbiCpp, Crc32IeeeStandardVectorAndSlotVerification) {
     EXPECT_TRUE(gokay::verify_slot_crc32(state));
     state.alt_mm += 1;
     EXPECT_FALSE(gokay::verify_slot_crc32(state));
+
+    gokay_battery_status_t bat{};
+    bat.seq = 12ULL;
+    bat.timestamp_ns = 123456789ULL;
+    bat.hw_timestamp_ns = 123456000ULL;
+    bat.voltage_mv = 44400U;
+    bat.current_ma = 32000;
+    bat.remaining_pct = 75U;
+    bat.cells_count = 12U;
+    bat.valid = 1U;
+    gokay::stamp_slot_crc32(bat);
+    EXPECT_TRUE(gokay::verify_slot_crc32(bat));
+    bat.voltage_mv -= 100U;
+    EXPECT_FALSE(gokay::verify_slot_crc32(bat));
 }
 
 TEST(ShmAbiCpp, WaitFreeTripleBufferMultiThreadedStress) {

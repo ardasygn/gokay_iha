@@ -4,8 +4,20 @@
 #include <algorithm>
 #include <cmath>
 #include <sched.h>
+#ifdef __unix__
+#include <unistd.h>
+#endif
 
 namespace gokay {
+
+template <>
+uint32_t ShmTripleWriter<gokay_battery_status_t>::current_pid() noexcept {
+#ifdef __unix__
+    return static_cast<uint32_t>(::getpid());
+#else
+    return 0U;
+#endif
+}
 
 bool apply_flight_core_rt_hardening(int core_id, int fifo_prio) noexcept {
     const auto mem_res = lock_memory_and_prefault(65536U);
@@ -68,7 +80,11 @@ bool FlightCore::open_shm(const FlightCoreShmConfig& shm_cfg) {
     (void)vision_reader_.open(shm_cfg_.shm_vision_target, ChannelId::VisionTarget);
     (void)module_id_reader_.open(shm_cfg_.shm_module_id, ChannelId::ModuleIdentity);
     (void)mavlink_hb_reader_.open(shm_cfg_.shm_mavlink_hb, ChannelId::MavlinkHeartbeat);
+    (void)battery_reader_.open(shm_cfg_.shm_battery_status,
+                               static_cast<ChannelId>(GOKAY_SHM_BATTERY_STATUS));
 
+    last_open_attempt_ns_.fill(0ULL);
+    shm_open_retry_attempts_ = 0ULL;
     shm_opened_ = true;
     return true;
 }
@@ -82,9 +98,23 @@ void FlightCore::close(bool unlink_owned_shm) noexcept {
     vision_reader_.close();
     module_id_reader_.close();
     mavlink_hb_reader_.close();
+    battery_reader_.close();
 
     safety_state_writer_.close(unlink_owned_shm);
     flight_cmd_writer_.close(unlink_owned_shm);
+
+    cached_gps_.reset();
+    cached_radar_.reset();
+    cached_motors_.reset();
+    cached_lidar_.reset();
+    cached_vision_.reset();
+    cached_safety_status_.reset();
+    cached_mavlink_hb_.reset();
+    cached_battery_.reset();
+    last_safety_status_rx_ns_ = 0ULL;
+    last_mavlink_hb_rx_ns_ = 0ULL;
+    last_battery_rx_ns_ = 0ULL;
+    last_open_attempt_ns_.fill(0ULL);
     shm_opened_ = false;
 }
 
@@ -102,7 +132,16 @@ void FlightCore::update_battery_status(float voltage_v,
                                        float total_current_a,
                                        float remaining_pct,
                                        float pdb_temp_c) noexcept {
-    (void)fault_monitor_.evaluate_battery(voltage_v, total_current_a, remaining_pct, pdb_temp_c);
+    has_battery_telemetry_ = true;
+    battery_from_shm_ = false;
+    battery_stale_ = false;
+    battery_valid_ = std::isfinite(voltage_v) && voltage_v > 0.0f &&
+                     std::isfinite(total_current_a) &&
+                     std::isfinite(remaining_pct) &&
+                     std::isfinite(pdb_temp_c);
+    if (battery_valid_) {
+        (void)fault_monitor_.evaluate_battery(voltage_v, total_current_a, remaining_pct, pdb_temp_c);
+    }
 }
 
 void FlightCore::poll_shm_inputs(uint64_t now_ns) noexcept {
@@ -110,14 +149,32 @@ void FlightCore::poll_shm_inputs(uint64_t now_ns) noexcept {
         return;
     }
 
+    auto try_open_rate_limited = [&]<typename SlotT>(ShmTripleReader<SlotT>& rdr,
+                                                     std::size_t retry_idx,
+                                                     const std::string& name,
+                                                     ChannelId ch) {
+        if (rdr.is_open() || name.empty()) {
+            return;
+        }
+        const uint64_t last_try = last_open_attempt_ns_[retry_idx];
+        const bool due = (last_try == 0ULL) ||
+                         (now_ns >= last_try &&
+                          (now_ns - last_try) >= cfg_.shm_open_retry_interval_ns);
+        if (!due) {
+            return;
+        }
+        last_open_attempt_ns_[retry_idx] = (now_ns != 0ULL) ? now_ns : 1ULL;
+        ++shm_open_retry_attempts_;
+        (void)rdr.open(name, ch);
+    };
+
     auto poll_triple = [&]<typename SlotT>(ShmTripleReader<SlotT>& rdr,
+                                           std::size_t retry_idx,
                                            const std::string& name,
                                            ChannelId ch,
                                            std::optional<SlotT>& cache,
                                            uint64_t* rx_ts = nullptr) {
-        if (!rdr.is_open()) {
-            (void)rdr.open(name, ch);
-        }
+        try_open_rate_limited(rdr, retry_idx, name, ch);
         if (!rdr.is_open()) {
             return;
         }
@@ -138,24 +195,23 @@ void FlightCore::poll_shm_inputs(uint64_t now_ns) noexcept {
         }
     };
 
-    poll_triple(safety_status_reader_, shm_cfg_.shm_safety_status, ChannelId::SafetyStatus,
+    poll_triple(safety_status_reader_, 0U, shm_cfg_.shm_safety_status, ChannelId::SafetyStatus,
                 cached_safety_status_, &last_safety_status_rx_ns_);
-    poll_triple(gps_reader_, shm_cfg_.shm_sensor_gps, ChannelId::SensorGps, cached_gps_);
-    poll_triple(radar_reader_, shm_cfg_.shm_sensor_radar, ChannelId::SensorRadar, cached_radar_);
-    poll_triple(motors_reader_, shm_cfg_.shm_sensor_motors, ChannelId::SensorMotorsImu, cached_motors_);
-    poll_triple(lidar_reader_, shm_cfg_.shm_sensor_lidar, ChannelId::SensorLidar, cached_lidar_);
+    poll_triple(gps_reader_, 1U, shm_cfg_.shm_sensor_gps, ChannelId::SensorGps, cached_gps_);
+    poll_triple(radar_reader_, 2U, shm_cfg_.shm_sensor_radar, ChannelId::SensorRadar, cached_radar_);
+    poll_triple(motors_reader_, 3U, shm_cfg_.shm_sensor_motors, ChannelId::SensorMotorsImu, cached_motors_);
+    poll_triple(lidar_reader_, 4U, shm_cfg_.shm_sensor_lidar, ChannelId::SensorLidar, cached_lidar_);
     // Strict non-blocking Vision read: missing/stale/dead writer clears cached_vision_ and NEVER stalls
-    poll_triple(vision_reader_, shm_cfg_.shm_vision_target, ChannelId::VisionTarget, cached_vision_);
-    poll_triple(mavlink_hb_reader_, shm_cfg_.shm_mavlink_hb, ChannelId::MavlinkHeartbeat,
+    poll_triple(vision_reader_, 5U, shm_cfg_.shm_vision_target, ChannelId::VisionTarget, cached_vision_);
+    poll_triple(mavlink_hb_reader_, 6U, shm_cfg_.shm_mavlink_hb, ChannelId::MavlinkHeartbeat,
                 cached_mavlink_hb_, &last_mavlink_hb_rx_ns_);
 
-    // Optional ModuleIdentity SHM update (never blocks or overrides if channel is absent)
-    if (!module_id_reader_.is_open()) {
-        (void)module_id_reader_.open(shm_cfg_.shm_module_id, ChannelId::ModuleIdentity);
-    }
+    // Optional ModuleIdentity SHM update (rate-limited open retry; never blocks if absent)
+    try_open_rate_limited(module_id_reader_, 7U, shm_cfg_.shm_module_id, ChannelId::ModuleIdentity);
     if (module_id_reader_.is_open()) {
         ModuleIdentity mod_slot{};
-        if (module_id_reader_.read(mod_slot, 0ULL, now_ns, true) == ShmReadStatus::Ok) {
+        const ShmReadStatus st = module_id_reader_.read(mod_slot, 0ULL, now_ns, true);
+        if (st == ShmReadStatus::Ok) {
             const uint64_t age_ns =
                 (now_ns > mod_slot.timestamp_ns) ? (now_ns - mod_slot.timestamp_ns) : 0ULL;
             if (age_ns <= config::kModuleIdentityMaxAgeMs * 1'000'000ULL &&
@@ -165,6 +221,74 @@ void FlightCore::poll_shm_inputs(uint64_t now_ns) noexcept {
                 (void)profile_mgr_.select_mode(
                     static_cast<ModuleMode>(mod_slot.mode_enum), armed_now);
             }
+        } else if (st == ShmReadStatus::WriterDead) {
+            module_id_reader_.close();
+        }
+    }
+
+    // Optional 0x0D SHM_BATTERY_STATUS consumer (rate-limited open retry)
+    try_open_rate_limited(battery_reader_, 8U, shm_cfg_.shm_battery_status,
+                          static_cast<ChannelId>(GOKAY_SHM_BATTERY_STATUS));
+    if (battery_reader_.is_open()) {
+        gokay_battery_status_t bat_slot{};
+        const ShmReadStatus st = battery_reader_.read(bat_slot, 0ULL, now_ns, true);
+        if (st == ShmReadStatus::Ok) {
+            cached_battery_ = bat_slot;
+            last_battery_rx_ns_ = now_ns;
+            has_battery_telemetry_ = true;
+            battery_from_shm_ = true;
+            const uint64_t slot_age =
+                (now_ns > bat_slot.timestamp_ns) ? (now_ns - bat_slot.timestamp_ns) : 0ULL;
+            if (bat_slot.valid != 0U && bat_slot.voltage_mv > 0U &&
+                slot_age <= cfg_.battery_max_age_ns) {
+                battery_valid_ = true;
+                battery_stale_ = false;
+                const float voltage_v = static_cast<float>(bat_slot.voltage_mv) * 0.001f;
+                const float current_a = static_cast<float>(bat_slot.current_ma) * 0.001f;
+                const float rem_pct = (bat_slot.remaining_pct <= 100U)
+                                          ? static_cast<float>(bat_slot.remaining_pct)
+                                          : 100.0f;
+                const float pdb_temp_c = static_cast<float>(bat_slot.pdb_temp_cdeg) * 0.01f;
+                (void)fault_monitor_.evaluate_battery(voltage_v, current_a, rem_pct, pdb_temp_c);
+            } else {
+                battery_valid_ = false;
+                battery_stale_ = (slot_age > cfg_.battery_max_age_ns);
+            }
+        } else if (st == ShmReadStatus::WriterDead) {
+            cached_battery_.reset();
+            battery_reader_.close();
+            if (battery_from_shm_) {
+                battery_valid_ = false;
+                battery_stale_ = true;
+            }
+        } else if (st == ShmReadStatus::CrcMismatch ||
+                   st == ShmReadStatus::InvalidMagic ||
+                   st == ShmReadStatus::InvalidSlotSize) {
+            cached_battery_.reset();
+            if (battery_from_shm_) {
+                battery_valid_ = false;
+                battery_stale_ = true;
+            }
+        }
+    }
+
+    // Re-evaluate SHM battery staleness even when no new slot arrived this tick
+    if (battery_from_shm_) {
+        if (!cached_battery_.has_value()) {
+            battery_valid_ = false;
+            battery_stale_ = true;
+        } else {
+            const uint64_t rx_age =
+                (now_ns > last_battery_rx_ns_) ? (now_ns - last_battery_rx_ns_) : 0ULL;
+            const uint64_t slot_age = (now_ns > cached_battery_->timestamp_ns)
+                                          ? (now_ns - cached_battery_->timestamp_ns)
+                                          : 0ULL;
+            if (rx_age > cfg_.battery_max_age_ns || slot_age > cfg_.battery_max_age_ns) {
+                battery_stale_ = true;
+                battery_valid_ = false;
+            } else if (cached_battery_->valid == 0U || cached_battery_->voltage_mv == 0U) {
+                battery_valid_ = false;
+            }
         }
     }
 }
@@ -172,7 +296,8 @@ void FlightCore::poll_shm_inputs(uint64_t now_ns) noexcept {
 void FlightCore::publish_safety_state(uint64_t now_ns,
                                       const SyncedSensorBundle* bundle,
                                       const FlightCommand& final_cmd,
-                                      const SensorHealthSnapshot* health) noexcept {
+                                      const SensorHealthSnapshot* health,
+                                      bool geofence_ok) noexcept {
     if (!safety_state_writer_.is_open()) {
         return;
     }
@@ -193,19 +318,29 @@ void FlightCore::publish_safety_state(uint64_t now_ns,
     st.cmd_yaw_cdps = static_cast<int32_t>(std::llround(final_cmd.yaw_rate_dps * 100.0f));
 
     uint32_t ok_mask = 0U;
-    if (health != nullptr &&
-        health->mode != DegradationMode::EmergencyHold &&
-        health->mode != DegradationMode::RtlRequired) {
-        ok_mask |= 1U;
-    }
-    if (profile_mgr_.active_mode() != ModuleMode::None) {
-        ok_mask |= (1U << 1U);
+    if (!sensor_loss_failsafe_active_) {
+        if (health != nullptr &&
+            health->mode != DegradationMode::EmergencyHold &&
+            health->mode != DegradationMode::RtlRequired) {
+            ok_mask |= GOKAY_PAYLOAD_SAFETY_BIT_SENSOR_HEALTH;
+        }
+        if (profile_mgr_.active_mode() != ModuleMode::None) {
+            ok_mask |= GOKAY_PAYLOAD_SAFETY_BIT_ACTIVE_MODULE;
+        }
+        if (geofence_ok) {
+            ok_mask |= GOKAY_PAYLOAD_SAFETY_BIT_GEOFENCE_OK;
+        }
+        if (battery_telemetry_ok()) {
+            ok_mask |= GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK;
+        }
     }
     st.payload_safety_ok_mask = ok_mask;
-    st.mission_phase = final_cmd.mission_phase;
+    st.mission_phase = sensor_loss_failsafe_active_
+                           ? static_cast<uint8_t>(MissionPhase::EmergencyHold)
+                           : final_cmd.mission_phase;
     st.active_module_mode = static_cast<uint8_t>(profile_mgr_.active_mode());
     st.is_armed = (cached_motors_.has_value() && cached_motors_->armed != 0U) ? 1U : 0U;
-    st.request_payload_actuate = final_cmd.payload_act_approved;
+    st.request_payload_actuate = sensor_loss_failsafe_active_ ? 0U : final_cmd.payload_act_approved;
     st.watchdog_feed_seq = ++watchdog_feed_seq_;
     stamp_slot_crc32(st);
 
@@ -217,7 +352,14 @@ void FlightCore::publish_watchdog_keepalive(uint64_t now_ns) {
     if (now_ns == 0ULL) {
         now_ns = monotonic_now_ns();
     }
-    publish_safety_state(now_ns, nullptr, last_result_.final_cmd, &sensor_health_.last_snapshot());
+    const SensorHealthSnapshot* health_ptr =
+        (!sensor_loss_failsafe_active_ && last_result_.synced_bundle_ok)
+            ? &sensor_health_.last_snapshot()
+            : nullptr;
+    const bool geofence_ok = (!sensor_loss_failsafe_active_ && last_result_.synced_bundle_ok)
+                                 ? last_geofence_ok_
+                                 : false;
+    publish_safety_state(now_ns, nullptr, last_result_.final_cmd, health_ptr, geofence_ok);
 }
 
 FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
@@ -251,7 +393,11 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
         (cached_motors_.has_value() && cached_motors_->armed != 0U) || mission_inputs_.is_armed;
 
     std::optional<SensorHealthSnapshot> health_opt;
+    bool geofence_ok = false;
     if (bundle.has_value()) {
+        consecutive_sensor_loss_ticks_ = 0ULL;
+        sensor_loss_failsafe_active_ = false;
+
         const bool cam_verified =
             mission_inputs_.target_verified ||
             (bundle->vision_available && bundle->vision.target_locked_3f != 0U);
@@ -270,11 +416,19 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
         const double dist_home = std::hypot(
             bundle->centroid_ned_m.x - mission_inputs_.home_n_m,
             bundle->centroid_ned_m.y - mission_inputs_.home_e_m);
-        fsm_in.geofence_ok =
+        geofence_ok =
             (dist_home < cfg_.supervisor.max_radius_m) &&
             (bundle->centroid_altitude_agl_m < cfg_.supervisor.max_alt_agl_m);
+        fsm_in.geofence_ok = geofence_ok;
+        last_geofence_ok_ = geofence_ok;
 
         (void)mission_fsm_.evaluate_bundle(*bundle, fsm_in);
+    } else {
+        // Mandatory sensors missing/stale -> immediate SENSOR_LOSS_FAILSAFE
+        ++consecutive_sensor_loss_ticks_;
+        sensor_loss_failsafe_active_ = true;
+        geofence_ok = false;
+        last_geofence_ok_ = false;
     }
 
     arbiter_.set_mission_phase(mission_fsm_.current_phase());
@@ -288,18 +442,12 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
     sup_ctx.safetyd_link_ok = safetyd_link_ok;
     sup_ctx.mavlink_connected = mavlink_link_ok;
     sup_ctx.is_armed = is_armed;
-    sup_ctx.geofence_ok = true;
-    if (bundle.has_value()) {
-        const double dh = std::hypot(
-            bundle->centroid_ned_m.x - mission_inputs_.home_n_m,
-            bundle->centroid_ned_m.y - mission_inputs_.home_e_m);
-        sup_ctx.geofence_ok =
-            (dh < cfg_.supervisor.max_radius_m) &&
-            (bundle->centroid_altitude_agl_m < cfg_.supervisor.max_alt_agl_m);
-    }
+    sup_ctx.geofence_ok = geofence_ok;
+    sup_ctx.sensor_loss_failsafe = sensor_loss_failsafe_active_;
     sup_ctx.payload_act_requested =
-        arb.payload_act_requested ||
-        (mission_fsm_.current_phase() == kPayloadExecutePhase && mission_inputs_.actuation_commanded);
+        (!sensor_loss_failsafe_active_) &&
+        (arb.payload_act_requested ||
+         (mission_fsm_.current_phase() == kPayloadExecutePhase && mission_inputs_.actuation_commanded));
     sup_ctx.requested_actuator_mask =
         (arb.requested_actuator_mask != kActuatorNone)
             ? arb.requested_actuator_mask
@@ -321,15 +469,22 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
 
     last_result_.timestamp_ns = now_ns;
     last_result_.synced_bundle_ok = bundle.has_value();
+    last_result_.sensor_loss_failsafe = sensor_loss_failsafe_active_;
+    last_result_.consecutive_sensor_loss_ticks = consecutive_sensor_loss_ticks_;
+    last_result_.supervisor_reason_flags = supervisor_.last_audit().reason_flags;
     last_result_.vision_available = bundle.has_value() && bundle->vision_available;
     last_result_.safetyd_link_ok = safetyd_link_ok;
     last_result_.mavlink_link_ok = mavlink_link_ok;
+    last_result_.battery_ok = battery_telemetry_ok();
+    last_result_.battery_stale = battery_stale_;
     last_result_.phase = mission_fsm_.current_phase();
     last_result_.degradation_mode =
-        health_opt ? health_opt->mode : sensor_health_.last_snapshot().mode;
+        sensor_loss_failsafe_active_
+            ? DegradationMode::EmergencyHold
+            : (health_opt ? health_opt->mode : DegradationMode::EmergencyHold);
     last_result_.final_cmd = final_cmd;
 
-    publish_safety_state(now_ns, sup_ctx.bundle, final_cmd, sup_ctx.health);
+    publish_safety_state(now_ns, sup_ctx.bundle, final_cmd, sup_ctx.health, geofence_ok);
     return last_result_;
 }
 

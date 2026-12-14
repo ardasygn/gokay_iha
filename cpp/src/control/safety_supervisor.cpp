@@ -41,6 +41,13 @@ FlightCommand SafetySupervisor::enforce(const FlightCommand& raw_cmd,
         allow_payload = false;
         reasons |= supervisor_reason::kMavlinkDownNoPayload;
     }
+    if (allow_payload && (ctx.bundle == nullptr || ctx.health == nullptr)) {
+        allow_payload = false;
+        reasons |= supervisor_reason::kProfileGateDenied;
+        if (ctx.bundle == nullptr) {
+            reasons |= supervisor_reason::kSensorLossFailsafe;
+        }
+    }
     if (allow_payload) {
         PayloadSafetyContext pctx{};
         if (ctx.bundle != nullptr) {
@@ -50,10 +57,12 @@ FlightCommand SafetySupervisor::enforce(const FlightCommand& raw_cmd,
             pctx.tilt_deg = std::hypot(roll_deg, pitch_deg);
             pctx.abs_vz_mps =
                 std::abs(static_cast<double>(ctx.bundle->radar.vertical_vel_mmps)) / 1000.0;
-            pctx.sensors_healthy = (ctx.health != nullptr)
-                ? (ctx.health->mode != DegradationMode::EmergencyHold &&
-                   ctx.health->mode != DegradationMode::RtlRequired)
-                : true;
+            // Fail-closed: sensors_healthy is ALWAYS false when ctx.health == nullptr
+            pctx.sensors_healthy = (ctx.health != nullptr) &&
+                                   (ctx.health->mode != DegradationMode::EmergencyHold) &&
+                                   (ctx.health->mode != DegradationMode::RtlRequired);
+        } else {
+            pctx.sensors_healthy = false;
         }
         pctx.is_armed = ctx.is_armed;
         pctx.watchdog_ok =
@@ -145,60 +154,80 @@ FlightCommand SafetySupervisor::enforce(const FlightCommand& raw_cmd,
         mavlink_rtl_latched_ = false;
     }
 
+    // 4b. Explicit Sensor Loss Fail-Safe (missing/stale mandatory sensor bundle)
+    if (ctx.sensor_loss_failsafe) {
+        safe.braking_factor = 0.0f;
+        safe.vx_mps = 0.0f;
+        safe.vy_mps = 0.0f;
+        safe.vz_mps = 0.0f;
+        safe.yaw_rate_dps = 0.0f;
+        safe.payload_act_approved = 0U;
+        safe.mission_phase = static_cast<uint8_t>(MissionPhase::EmergencyHold);
+        reasons |= supervisor_reason::kSensorLossFailsafe;
+    }
+
     // 5. Hard Physical Flight Envelope (cannot be exceeded by ANY source incl. Pilot 100p)
-    if (ctx.bundle != nullptr &&
-        safe.watchdog_tripped == 0U &&
+    // Velocity/climb/descent/yaw physical clamps ALWAYS run even when ctx.bundle == nullptr!
+    if (safe.watchdog_tripped == 0U &&
         safe.mission_phase != static_cast<uint8_t>(MissionPhase::EmergencyHold)) {
-        double vx = static_cast<double>(safe.vx_mps);
-        double vy = static_cast<double>(safe.vy_mps);
-        double vz = static_cast<double>(safe.vz_mps);
-        double yaw_rate = static_cast<double>(safe.yaw_rate_dps);
+        double vx = std::isfinite(safe.vx_mps) ? static_cast<double>(safe.vx_mps) : 0.0;
+        double vy = std::isfinite(safe.vy_mps) ? static_cast<double>(safe.vy_mps) : 0.0;
+        double vz = std::isfinite(safe.vz_mps) ? static_cast<double>(safe.vz_mps) : 0.0;
+        double yaw_rate =
+            std::isfinite(safe.yaw_rate_dps) ? static_cast<double>(safe.yaw_rate_dps) : 0.0;
 
-        // A) Excessive body tilt (> 35 deg)
-        const double roll_deg = static_cast<double>(ctx.bundle->motors.roll_cdeg) / 100.0;
-        const double pitch_deg = static_cast<double>(ctx.bundle->motors.pitch_cdeg) / 100.0;
-        const double tilt_deg = std::hypot(roll_deg, pitch_deg);
-        if (tilt_deg > cfg_.max_tilt_deg) {
-            vx = 0.0;
-            vy = 0.0;
-            vz = std::max(0.0, vz);
-            yaw_rate = 0.0;
-            safe.payload_act_approved = 0U;
-            reasons |= supervisor_reason::kTiltLimit;
-        }
-
-        // B) Cylindrical Geofence (radius >= 120 m)
-        const double dn = ctx.bundle->centroid_ned_m.x - ctx.home_n_m;
-        const double de = ctx.bundle->centroid_ned_m.y - ctx.home_e_m;
-        const double home_dist = std::hypot(dn, de);
-        if (home_dist >= cfg_.max_radius_m && home_dist > 1e-6) {
-            const double ux = dn / home_dist;
-            const double uy = de / home_dist;
-            const double yaw_rad =
-                (static_cast<double>(ctx.bundle->motors.yaw_cdeg) / 100.0) * (kPi / 180.0);
-            const double cy = std::cos(yaw_rad);
-            const double sy = std::sin(yaw_rad);
-            double vn = cy * vx - sy * vy;
-            double ve = sy * vx + cy * vy;
-            const double v_out = vn * ux + ve * uy;
-            if (v_out > 0.0) {
-                vn -= v_out * ux;
-                ve -= v_out * uy;
-                vx = cy * vn + sy * ve;
-                vy = -sy * vn + cy * ve;
-                reasons |= supervisor_reason::kGeofenceLimit;
+        if (ctx.bundle != nullptr) {
+            // A) Excessive body tilt (> 35 deg)
+            const double roll_deg = static_cast<double>(ctx.bundle->motors.roll_cdeg) / 100.0;
+            const double pitch_deg = static_cast<double>(ctx.bundle->motors.pitch_cdeg) / 100.0;
+            const double tilt_deg = std::hypot(roll_deg, pitch_deg);
+            if (tilt_deg > cfg_.max_tilt_deg) {
+                vx = 0.0;
+                vy = 0.0;
+                vz = std::max(0.0, vz);
+                yaw_rate = 0.0;
+                safe.payload_act_approved = 0U;
+                reasons |= supervisor_reason::kTiltLimit;
             }
+
+            // B) Cylindrical Geofence (radius >= 120 m)
+            const double dn = ctx.bundle->centroid_ned_m.x - ctx.home_n_m;
+            const double de = ctx.bundle->centroid_ned_m.y - ctx.home_e_m;
+            const double home_dist = std::hypot(dn, de);
+            if (home_dist >= cfg_.max_radius_m && home_dist > 1e-6) {
+                const double ux = dn / home_dist;
+                const double uy = de / home_dist;
+                const double yaw_rad =
+                    (static_cast<double>(ctx.bundle->motors.yaw_cdeg) / 100.0) * (kPi / 180.0);
+                const double cy = std::cos(yaw_rad);
+                const double sy = std::sin(yaw_rad);
+                double vn = cy * vx - sy * vy;
+                double ve = sy * vx + cy * vy;
+                const double v_out = vn * ux + ve * uy;
+                if (v_out > 0.0) {
+                    vn -= v_out * ux;
+                    ve -= v_out * uy;
+                    vx = cy * vn + sy * ve;
+                    vy = -sy * vn + cy * ve;
+                    reasons |= supervisor_reason::kGeofenceLimit;
+                }
+            }
+
+            // C) Altitude Ceiling (>= 45 m AGL -> block negative NED vz climb)
+            if (ctx.bundle->centroid_altitude_agl_m >= cfg_.max_alt_agl_m && vz < 0.0) {
+                vz = 0.0;
+                reasons |= supervisor_reason::kAltitudeCeiling;
+            }
+        } else {
+            // Missing sensor bundle: fail-closed on payload and flag sensor loss
+            safe.payload_act_approved = 0U;
+            reasons |= supervisor_reason::kSensorLossFailsafe;
         }
 
-        // C) Altitude Ceiling (>= 45 m AGL -> block negative NED vz climb)
-        if (ctx.bundle->centroid_altitude_agl_m >= cfg_.max_alt_agl_m && vz < 0.0) {
-            vz = 0.0;
-            reasons |= supervisor_reason::kAltitudeCeiling;
-        }
-
-        // D) Horizontal speed clamp (nominal 6.0 m/s, degraded 1.2 m/s)
+        // D) Horizontal speed clamp (nominal 6.0 m/s; degraded 1.2 m/s if degraded or sensors absent)
         const bool is_degraded =
-            (ctx.health != nullptr) &&
+            (ctx.bundle == nullptr) ||
+            (ctx.health == nullptr) ||
             (ctx.health->mode == DegradationMode::DegradedVisionOnly ||
              ctx.health->mode == DegradationMode::DegradedCautious ||
              ctx.health->mode == DegradationMode::RtlRequired);
@@ -212,7 +241,7 @@ FlightCommand SafetySupervisor::enforce(const FlightCommand& raw_cmd,
             reasons |= supervisor_reason::kSpeedClamp;
         }
 
-        // E) Climb / Descent / Yaw Rate limits
+        // E) Climb / Descent / Yaw Rate limits (always enforced)
         if (vz < -cfg_.max_climb_speed_mps) {
             vz = -cfg_.max_climb_speed_mps;
             reasons |= supervisor_reason::kClimbClamp;

@@ -4,8 +4,10 @@
 #include "gokay/config.hpp"
 #include "gokay/types.hpp"
 
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <mutex>
 #include <optional>
 
@@ -94,21 +96,30 @@ public:
     [[nodiscard]] const CentroidTransformEngine& tf_engine() const noexcept { return tf_engine_; }
 
 private:
+    static constexpr std::size_t kSkewRingCapacity = 256U;
+
     [[nodiscard]] int64_t offset_ns_for(SyncSensor sensor) const noexcept;
-    [[nodiscard]] bool is_fresh(uint64_t sync_ts_ns,
-                                uint64_t sample_ts_ns,
-                                SyncSensor sensor) const noexcept;
+    [[nodiscard]] static uint64_t effective_max_age_ns_for(const TimeSyncConfig& cfg,
+                                                           bool standby_5hz,
+                                                           SyncSensor sensor) noexcept;
+    [[nodiscard]] static bool is_fresh(uint64_t sync_ts_ns,
+                                       uint64_t sample_ts_ns,
+                                       uint64_t max_age_ns) noexcept;
     [[nodiscard]] static uint64_t apply_offset_ns(uint64_t ts_ns, int64_t offset_ns) noexcept;
 
     TimeSyncConfig cfg_;
     CentroidTransformEngine tf_engine_;
+    std::atomic<bool> standby_5hz_{false};
+    std::array<std::atomic<int64_t>, 5U> clock_offsets_ns_{};
+    std::atomic<uint64_t> bundle_counter_{0ULL};
+    std::atomic<uint64_t> dropped_skew_{0ULL};
+    std::atomic<uint64_t> dropped_stale_or_missing_{0ULL};
+    std::atomic<uint64_t> partial_no_lidar_{0ULL};
+
     mutable std::mutex mutex_;
-    int64_t clock_offsets_ns_[5]{0, 0, 0, 0, 0};
-    uint64_t bundle_counter_ = 0ULL;
-    uint64_t dropped_skew_ = 0ULL;
-    uint64_t dropped_stale_or_missing_ = 0ULL;
-    uint64_t partial_no_lidar_ = 0ULL;
-    std::deque<double> skew_samples_ms_;
+    std::array<double, kSkewRingCapacity> skew_ring_ms_{};
+    std::size_t skew_ring_head_{0U};
+    std::size_t skew_ring_count_{0U};
 };
 
 }  // namespace gokay

@@ -12,6 +12,7 @@
 #include "gokay/time_sync.hpp"
 #include "gokay/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -29,6 +30,7 @@ struct FlightCoreShmConfig {
     std::string shm_vision_target{std::string(config::kShmVisionTarget)};
     std::string shm_module_id{std::string(config::kShmModuleIdentity)};
     std::string shm_mavlink_hb{std::string(config::kShmMavlinkHeartbeat)};
+    std::string shm_battery_status{std::string(config::kShmBatteryStatus)};
 };
 
 struct FlightCoreConfig {
@@ -38,6 +40,8 @@ struct FlightCoreConfig {
     double standby_cooldown_sec{config::kStandbyCooldownSec};
     uint64_t safety_status_timeout_ns{config::kSafetyStatusTimeoutUs * 1000ULL};
     uint64_t mavlink_hb_timeout_ns{1'000'000'000ULL};
+    uint64_t battery_max_age_ns{config::kSensorMaxAgeBatteryMs * 1'000'000ULL};
+    uint64_t shm_open_retry_interval_ns{1'000'000'000ULL};
     TimeSyncConfig time_sync{};
     DensityFilterConfig density{};
     SensorHealthConfig health{};
@@ -49,9 +53,14 @@ struct FlightCoreConfig {
 struct FlightCoreStepResult {
     uint64_t timestamp_ns{0ULL};
     bool synced_bundle_ok{false};
+    bool sensor_loss_failsafe{false};
+    uint64_t consecutive_sensor_loss_ticks{0ULL};
+    uint32_t supervisor_reason_flags{supervisor_reason::kNone};
     bool vision_available{false};
     bool safetyd_link_ok{false};
     bool mavlink_link_ok{false};
+    bool battery_ok{false};
+    bool battery_stale{false};
     MissionPhase phase{MissionPhase::Idle};
     DegradationMode degradation_mode{DegradationMode::Nominal};
     FlightCommand final_cmd{};
@@ -115,13 +124,33 @@ public:
     [[nodiscard]] const FlightCoreStepResult& last_step_result() const noexcept {
         return last_result_;
     }
+    [[nodiscard]] bool sensor_loss_failsafe_active() const noexcept {
+        return sensor_loss_failsafe_active_;
+    }
+    [[nodiscard]] uint64_t consecutive_sensor_loss_ticks() const noexcept {
+        return consecutive_sensor_loss_ticks_;
+    }
+    [[nodiscard]] bool battery_telemetry_ok() const noexcept {
+        return has_battery_telemetry_ &&
+               battery_valid_ &&
+               !battery_stale_ &&
+               fault_monitor_.battery_state() != BatteryHealthState::Critical;
+    }
+    [[nodiscard]] bool battery_telemetry_stale() const noexcept { return battery_stale_; }
+    [[nodiscard]] const std::optional<gokay_battery_status_t>& cached_battery() const noexcept {
+        return cached_battery_;
+    }
+    [[nodiscard]] uint64_t shm_open_retry_attempts() const noexcept {
+        return shm_open_retry_attempts_;
+    }
 
 private:
     void poll_shm_inputs(uint64_t now_ns) noexcept;
     void publish_safety_state(uint64_t now_ns,
                               const SyncedSensorBundle* bundle,
                               const FlightCommand& final_cmd,
-                              const SensorHealthSnapshot* health) noexcept;
+                              const SensorHealthSnapshot* health,
+                              bool geofence_ok) noexcept;
 
     FlightCoreConfig cfg_{};
     FlightCoreShmConfig shm_cfg_{};
@@ -151,6 +180,7 @@ private:
     ShmTripleReader<VisionTarget> vision_reader_;
     ShmTripleReader<ModuleIdentity> module_id_reader_;
     ShmTripleReader<MavlinkHeartbeat> mavlink_hb_reader_;
+    ShmTripleReader<gokay_battery_status_t> battery_reader_;
 
     // Latest cached valid slots
     std::optional<GpsRtk> cached_gps_;
@@ -162,6 +192,18 @@ private:
     uint64_t last_safety_status_rx_ns_{0ULL};
     std::optional<MavlinkHeartbeat> cached_mavlink_hb_;
     uint64_t last_mavlink_hb_rx_ns_{0ULL};
+    std::optional<gokay_battery_status_t> cached_battery_;
+    uint64_t last_battery_rx_ns_{0ULL};
+
+    bool has_battery_telemetry_{false};
+    bool battery_from_shm_{false};
+    bool battery_valid_{false};
+    bool battery_stale_{false};
+    bool last_geofence_ok_{false};
+    bool sensor_loss_failsafe_active_{false};
+    uint64_t consecutive_sensor_loss_ticks_{0ULL};
+    std::array<uint64_t, 9U> last_open_attempt_ns_{};
+    uint64_t shm_open_retry_attempts_{0ULL};
 
     uint64_t safety_state_seq_{0ULL};
     uint32_t watchdog_feed_seq_{0U};

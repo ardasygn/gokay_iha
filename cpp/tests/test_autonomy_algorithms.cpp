@@ -279,5 +279,71 @@ TEST(AutonomyAlgorithmsTest, PilotOverrideDominatesArbiterAndExpires) {
     EXPECT_EQ(expired.base_score, 0.0f);
 }
 
+TEST(AutonomyAlgorithmsTest, CollisionAvoidanceRetreatNotZeroedInsideStopDistance) {
+    CollisionAvoidanceConfig ca_cfg{};
+    CollisionAvoidanceController ca(ca_cfg);
+    CommandArbiter arbiter(200'000'000ULL, MissionPhase::CruiseToTarget);
+    const uint64_t t = 5'000'000'000ULL;
+
+    // Obstacle directly ahead at 0.60 m (inside stop_distance_m = 1.0 m)
+    LidarScan close_obs{};
+    close_obs.timestamp_ns = t;
+    close_obs.valid = 1U;
+    close_obs.min_dist_mm = 600;
+    close_obs.obs_x_mm = 600;
+    close_obs.obs_y_mm = 0;
+
+    const auto stop_cmd = ca.evaluate(close_obs, 5.0f, 60.0f, 3.0f, 0.0f, t);
+    EXPECT_FLOAT_EQ(stop_cmd.braking_damping_factor, 0.0f);
+    EXPECT_LT(stop_cmd.vx_mps, -1.0f);
+    EXPECT_LE(std::hypot(stop_cmd.vx_mps, stop_cmd.vy_mps), ca_cfg.max_escape_speed_mps + 1e-4f);
+
+    // 1. CA alone in CommandArbiter: retreat vector MUST NOT be zeroed by CA's own braking_damping_factor
+    arbiter.submit_filtered(stop_cmd);
+    const auto res_solo = arbiter.evaluate(t);
+    EXPECT_FLOAT_EQ(res_solo.cmd.braking_factor, 0.0f);
+    EXPECT_NEAR(res_solo.cmd.vx_mps, stop_cmd.vx_mps, 1e-4f);
+    EXPECT_LT(res_solo.cmd.vx_mps, -1.0f);
+    EXPECT_LE(std::hypot(res_solo.cmd.vx_mps, res_solo.cmd.vy_mps), ca_cfg.max_escape_speed_mps + 1e-4f);
+
+    // 2. CA competing with full-forward PilotOverride (+6 m/s) and AutonomousNav (+4 m/s):
+    //    Competing forward commands are braked to 0 while CA bounded retreat acts cleanly!
+    AlgorithmCommand pilot_fwd{};
+    pilot_fwd.timestamp_ns = t;
+    pilot_fwd.source = AlgorithmSourceId::PilotOverride;
+    pilot_fwd.base_score = 100.0f;
+    pilot_fwd.dynamic_multiplier = 1.0f;
+    pilot_fwd.braking_damping_factor = 1.0f;
+    pilot_fwd.vx_mps = 6.0f;
+
+    AlgorithmCommand nav_fwd{};
+    nav_fwd.timestamp_ns = t;
+    nav_fwd.source = AlgorithmSourceId::AutonomousNav;
+    nav_fwd.base_score = 50.0f;
+    nav_fwd.dynamic_multiplier = 1.0f;
+    nav_fwd.braking_damping_factor = 1.0f;
+    nav_fwd.vx_mps = 4.0f;
+
+    arbiter.clear_inputs();
+    arbiter.submit_filtered(pilot_fwd);
+    arbiter.submit_filtered(nav_fwd);
+    arbiter.submit_filtered(stop_cmd);
+    const auto res_competing = arbiter.evaluate(t);
+    EXPECT_FLOAT_EQ(res_competing.cmd.braking_factor, 0.0f);
+    EXPECT_LT(res_competing.cmd.vx_mps, -0.5f);
+    EXPECT_LE(std::hypot(res_competing.cmd.vx_mps, res_competing.cmd.vy_mps),
+              ca_cfg.max_escape_speed_mps + 1e-4f);
+
+    // 3. Exact stop boundary dist == stop_distance_m (1.0 m) also retreats safely
+    LidarScan boundary_obs = close_obs;
+    boundary_obs.min_dist_mm = 1000;
+    boundary_obs.obs_x_mm = 1000;
+    const auto boundary_cmd = ca.evaluate(boundary_obs, 5.0f, 60.0f, 1.0f, 0.0f, t + 20'000'000ULL);
+    arbiter.clear_inputs();
+    arbiter.submit_filtered(boundary_cmd);
+    const auto res_boundary = arbiter.evaluate(t + 20'000'000ULL);
+    EXPECT_LT(res_boundary.cmd.vx_mps, -1.0f);
+}
+
 }  // namespace
 }  // namespace gokay

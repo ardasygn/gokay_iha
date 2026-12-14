@@ -128,22 +128,28 @@ TEST(SafetyDaemonTest, NormalFlowInterlockRecoveryAndMagicClose) {
     for (int i = 0; i < 9; ++i) {
         now_ns += 5'000'000ULL;
         ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
-        ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, 1U)));
+        ASSERT_TRUE(state_writer.publish(make_state(
+            seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
         ++seq;
         gokay_safetyd_step(&ctx, now_ns);
         EXPECT_EQ(ctx.relay_gpio_state, 0U);
         EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_LOCKED);
     }
 
-    // 10th valid tick unlocks ACTUATING
+    // 10th valid tick unlocks ACTUATING (software command only; no physical GPIO attached)
     now_ns += 5'000'000ULL;
     ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
-    ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, 1U)));
+    ASSERT_TRUE(state_writer.publish(make_state(
+        seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
     ++seq;
     gokay_safetyd_step(&ctx, now_ns);
     EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_ACTUATING);
     EXPECT_EQ(ctx.relay_gpio_state, 1U);
+    EXPECT_EQ(ctx.relay_cmd_state, 1U);
+    EXPECT_EQ(ctx.gpio_hw_attached, 0U);
+    EXPECT_EQ(ctx.relay_hw_verified, 0U);
     EXPECT_EQ(ctx.watchdog_tripped, 0U);
+    EXPECT_EQ(ctx.hw_watchdog_active, 1U);
     EXPECT_GE(ctx.watchdog_feed_count, 10ULL);
 
     SafetyStatus status{};
@@ -153,7 +159,8 @@ TEST(SafetyDaemonTest, NormalFlowInterlockRecoveryAndMagicClose) {
     // Attempt switching mode while ARMED -> immediate trip + LOCKED + 0x04 override
     now_ns += 5'000'000ULL;
     ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
-    ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, 1U)));
+    ASSERT_TRUE(state_writer.publish(make_state(
+        seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
     ++seq;
     gokay_safetyd_step(&ctx, now_ns);
     EXPECT_EQ(ctx.relay_gpio_state, 0U);
@@ -201,14 +208,16 @@ TEST(SafetyDaemonTest, Crc32AndMagicCorruptionTripsImmediately) {
     for (uint64_t seq = 1U; seq <= 11U; ++seq) {
         now_ns += 5'000'000ULL;
         ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
-        ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, 1U)));
+        ASSERT_TRUE(state_writer.publish(make_state(
+            seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
         gokay_safetyd_step(&ctx, now_ns);
     }
     ASSERT_EQ(ctx.relay_gpio_state, 1U);
 
     // Inject bad CRC32 slot
     now_ns += 5'000'000ULL;
-    SafetyState bad = make_state(12U, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, 1U);
+    SafetyState bad = make_state(
+        12U, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK);
     bad.crc32 ^= 0x12345678U;
     ASSERT_TRUE(state_writer.publish_raw(bad));
     ASSERT_TRUE(hb_writer.publish(make_hb(12U, now_ns, static_cast<uint32_t>(::getpid()))));
@@ -251,7 +260,8 @@ TEST(SafetyDaemonTest, CaseAFlightCoreSigstopTripsWithin200msWithoutOpeningUart)
         uint64_t seq = 1U;
         for (int iter = 0; iter < 500; ++iter) {
             const uint64_t t = monotonic_now_ns();
-            (void)child_state_writer.publish(make_state(seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, 1U));
+            (void)child_state_writer.publish(make_state(
+                seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK));
             ::usleep(10000); /* 10 ms */
         }
         _exit(0);
@@ -370,7 +380,8 @@ TEST(SafetyDaemonTest, CaseBMavlinkSigstopSigkillEsrchAndPtyUartTakeover) {
                 hb_frame, sizeof(hb_frame), 1U, 190U, tx_seq++,
                 GOKAY_MAV_TYPE_GCS, GOKAY_MAV_AUTOPILOT_INVALID, 0U, 0U, GOKAY_MAV_STATE_ACTIVE);
             if (n > 0U) {
-                (void)::write(uart_fd, hb_frame, n);
+                const ssize_t written = ::write(uart_fd, hb_frame, n);
+                (void)written;
             }
             ::usleep(10000); /* 10 ms */
         }
@@ -386,7 +397,8 @@ TEST(SafetyDaemonTest, CaseBMavlinkSigstopSigkillEsrchAndPtyUartTakeover) {
     uint64_t state_seq = 1U;
     for (int i = 0; i < 50; ++i) {
         const uint64_t t = gokay_safetyd_monotonic_now_ns();
-        ASSERT_TRUE(state_writer.publish(make_state(state_seq++, t, GOKAY_MODULE_MODE3, 1U, 1U, 1U)));
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE3, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
         gokay_safetyd_step(&ctx, t);
         if (ctx.seen_hb_ever != 0U && ctx.interlock_state == GOKAY_INTERLOCK_ACTUATING) {
             steady = true;
@@ -405,7 +417,8 @@ TEST(SafetyDaemonTest, CaseBMavlinkSigstopSigkillEsrchAndPtyUartTakeover) {
     uint64_t takeover_ns = 0ULL;
     for (int i = 0; i < 65; ++i) {
         const uint64_t t = gokay_safetyd_monotonic_now_ns();
-        ASSERT_TRUE(state_writer.publish(make_state(state_seq++, t, GOKAY_MODULE_MODE3, 1U, 1U, 1U)));
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE3, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
         gokay_safetyd_step(&ctx, t);
         if (ctx.uart_takeover_done != 0U) {
             takeover = true;
@@ -462,6 +475,245 @@ TEST(SafetyDaemonTest, CaseBMavlinkSigstopSigkillEsrchAndPtyUartTakeover) {
     ::close(pty_master);
     state_writer.close(true);
     unlink_shm_object(cfg.shm_mavlink_hb);
+}
+
+TEST(SafetyDaemonTest, PayloadSafetyMaskStrictValidationRejectsPartialAndUnknownBits) {
+    // Direct helper checks
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x00U), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x01U), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x02U), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x07U), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x0EU), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x1FU), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0x10U), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(0xFFFFFFFFU), 0);
+    EXPECT_EQ(gokay_safetyd_is_payload_mask_valid(GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK), 1);
+
+    const std::string tag = unique_name("sd_mask");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+    ShmTripleWriter<MavlinkHeartbeat> hb_writer;
+    ASSERT_TRUE(hb_writer.open(cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+
+    uint64_t now_ns = 3'000'000'000ULL;
+    ctx.start_ns = now_ns;
+    uint64_t seq = 1U;
+
+    // Warm up 10 valid ticks with exact 0x0F mask -> ACTUATING
+    for (int i = 0; i < 10; ++i) {
+        now_ns += 5'000'000ULL;
+        ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+        ASSERT_TRUE(state_writer.publish(make_state(
+            seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        ++seq;
+        gokay_safetyd_step(&ctx, now_ns);
+    }
+    ASSERT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_ACTUATING);
+    ASSERT_EQ(ctx.relay_gpio_state, 1U);
+
+    // Every partial, missing-bit, or unknown-bit mask MUST lock interlock and force relay LOW
+    const uint32_t invalid_masks[] = {
+        0x00U,
+        GOKAY_PAYLOAD_SAFETY_BIT_SENSOR_HEALTH,
+        GOKAY_PAYLOAD_SAFETY_BIT_ACTIVE_MODULE,
+        GOKAY_PAYLOAD_SAFETY_BIT_GEOFENCE_OK,
+        GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK,
+        0x03U,
+        0x07U,
+        0x0BU,
+        0x0DU,
+        0x0EU,
+        0x1FU,
+        0x8000000FU,
+    };
+    for (uint32_t bad_mask : invalid_masks) {
+        now_ns += 5'000'000ULL;
+        ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+        ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, bad_mask)));
+        ++seq;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_LOCKED) << "mask=0x" << std::hex << bad_mask;
+        EXPECT_EQ(ctx.relay_gpio_state, 0U) << "mask=0x" << std::hex << bad_mask;
+        EXPECT_EQ(ctx.relay_cmd_state, 0U) << "mask=0x" << std::hex << bad_mask;
+    }
+
+    // Restoring exact 0x0F re-enables ACTUATING
+    now_ns += 5'000'000ULL;
+    ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+    ASSERT_TRUE(state_writer.publish(make_state(
+        seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+    ++seq;
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_ACTUATING);
+    EXPECT_EQ(ctx.relay_gpio_state, 1U);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    state_writer.close(true);
+    hb_writer.close(true);
+}
+
+struct MockGpioDriver {
+    int init_calls{0};
+    int set_calls{0};
+    int close_calls{0};
+    uint8_t physical_level{1U};  // intentionally HIGH before init to confirm init forces LOW
+    uint8_t force_readback_mismatch{0U};
+};
+
+int mock_gpio_init(void* ud) {
+    auto* d = static_cast<MockGpioDriver*>(ud);
+    ++d->init_calls;
+    return 0;
+}
+
+int mock_gpio_set_relay(void* ud, uint8_t energized) {
+    auto* d = static_cast<MockGpioDriver*>(ud);
+    ++d->set_calls;
+    d->physical_level = energized ? 1U : 0U;
+    return 0;
+}
+
+int mock_gpio_read_relay(void* ud, uint8_t* out_energized) {
+    auto* d = static_cast<MockGpioDriver*>(ud);
+    *out_energized = d->force_readback_mismatch ? (d->physical_level ? 0U : 1U) : d->physical_level;
+    return 0;
+}
+
+void mock_gpio_close(void* ud) {
+    auto* d = static_cast<MockGpioDriver*>(ud);
+    ++d->close_calls;
+}
+
+TEST(SafetyDaemonTest, GpioPhysicalHardwareSeparationAndFaultDeenergize) {
+    const std::string tag = unique_name("sd_gpio");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    MockGpioDriver mock_drv{};
+    gokay_gpio_ops_t ops{};
+    ops.user_data = &mock_drv;
+    ops.init = mock_gpio_init;
+    ops.set_relay = mock_gpio_set_relay;
+    ops.read_relay = mock_gpio_read_relay;
+    ops.close = mock_gpio_close;
+    cfg.gpio_ops = &ops;
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+    ShmTripleWriter<MavlinkHeartbeat> hb_writer;
+    ASSERT_TRUE(hb_writer.open(cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+    EXPECT_EQ(mock_drv.init_calls, 1);
+    EXPECT_EQ(ctx.gpio_hw_attached, 1U);
+    EXPECT_EQ(ctx.relay_hw_verified, 1U);
+    EXPECT_EQ(ctx.relay_hw_actual_state, 0U);
+    EXPECT_EQ(mock_drv.physical_level, 0U);
+
+    uint64_t now_ns = 4'000'000'000ULL;
+    ctx.start_ns = now_ns;
+    uint64_t seq = 1U;
+    for (int i = 0; i < 10; ++i) {
+        now_ns += 5'000'000ULL;
+        ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+        ASSERT_TRUE(state_writer.publish(make_state(
+            seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        ++seq;
+        gokay_safetyd_step(&ctx, now_ns);
+    }
+    EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_ACTUATING);
+    EXPECT_EQ(ctx.relay_gpio_state, 1U);
+    EXPECT_EQ(ctx.relay_cmd_state, 1U);
+    EXPECT_EQ(ctx.relay_hw_verified, 1U);
+    EXPECT_EQ(ctx.relay_hw_actual_state, 1U);
+    EXPECT_EQ(mock_drv.physical_level, 1U);
+
+    // Readback mismatch -> relay_hw_verified drops to 0 and GOKAY_FAULT_GPIO_IO_ERR is set
+    mock_drv.force_readback_mismatch = 1U;
+    now_ns += 5'000'000ULL;
+    ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+    ASSERT_TRUE(state_writer.publish(make_state(
+        seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+    ++seq;
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.relay_hw_verified, 0U);
+    EXPECT_NE(ctx.fault_flags & GOKAY_FAULT_GPIO_IO_ERR, 0U);
+
+    // Restore readback and trigger fault (Pixhawk HB timeout > 200 ms) -> HW relay immediately de-energized
+    mock_drv.force_readback_mismatch = 0U;
+    now_ns += 250'000'000ULL;
+    ASSERT_TRUE(state_writer.publish(make_state(
+        seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+    ++seq;
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.watchdog_tripped, 1U);
+    EXPECT_EQ(ctx.relay_gpio_state, 0U);
+    EXPECT_EQ(ctx.relay_cmd_state, 0U);
+    EXPECT_EQ(ctx.relay_hw_actual_state, 0U);
+    EXPECT_EQ(ctx.relay_hw_verified, 1U);
+    EXPECT_EQ(mock_drv.physical_level, 0U);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    EXPECT_EQ(mock_drv.close_calls, 1);
+    EXPECT_EQ(ctx.gpio_hw_attached, 0U);
+    EXPECT_EQ(mock_drv.physical_level, 0U);
+
+    state_writer.close(true);
+    hb_writer.close(true);
+}
+
+TEST(SafetyDaemonTest, HwWatchdogOpenFailClosedVsSitlOptOutAndRtHardeningErrors) {
+    const std::string tag = unique_name("sd_wdt");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag, "/dev/nonexistent_gokay_watchdog_999", "");
+    cfg.enable_hw_watchdog = 1U;
+    cfg.allow_sitl_no_hw_watchdog = 0U;  // Production fail-closed default
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    gokay_safetyd_ctx_t ctx_prod{};
+    EXPECT_NE(gokay_safetyd_init(&ctx_prod, &cfg), 0);
+    EXPECT_EQ(ctx_prod.hw_watchdog_active, 0U);
+    EXPECT_NE(ctx_prod.fault_flags & GOKAY_FAULT_WATCHDOG_OPEN_ERR, 0U);
+
+    // Explicit SITL/test opt-out: init succeeds but keeps GOKAY_FAULT_WATCHDOG_OPEN_ERR latched
+    cfg.allow_sitl_no_hw_watchdog = 1U;
+    gokay_safetyd_ctx_t ctx_sitl{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx_sitl, &cfg), 0);
+    EXPECT_EQ(ctx_sitl.hw_watchdog_active, 0U);
+    EXPECT_NE(ctx_sitl.fault_flags & GOKAY_FAULT_WATCHDOG_OPEN_ERR, 0U);
+
+    // RT hardening with invalid core_id must return non-zero and report affinity_ok == 0
+    gokay_rt_hardening_status_t rt_st{};
+    const int rt_rc = gokay_safetyd_apply_rt_hardening_ex(99999, 80, &rt_st);
+    EXPECT_NE(rt_rc, 0);
+    EXPECT_EQ(rt_st.affinity_ok, 0U);
+    EXPECT_EQ(rt_st.affinity_errno, EINVAL);
+    EXPECT_EQ(rt_st.stack_prefault_ok, 1U);
+
+    gokay_safetyd_record_rt_status(&ctx_sitl, &rt_st);
+    gokay_safetyd_step(&ctx_sitl, ctx_sitl.start_ns + 5'000'000ULL);
+    EXPECT_NE(ctx_sitl.fault_flags & GOKAY_FAULT_WATCHDOG_OPEN_ERR, 0U);
+    EXPECT_NE(ctx_sitl.fault_flags & GOKAY_FAULT_RT_HARDENING_ERR, 0U);
+
+    gokay_safetyd_shutdown(&ctx_sitl, 1);
 }
 
 }  // namespace

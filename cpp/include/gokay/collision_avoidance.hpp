@@ -21,8 +21,14 @@ struct CollisionAvoidanceConfig {
 /**
  * Core 3 C++20 Dynamic-Priority Collision Avoidance Controller (Issue #10).
  * Uses OBSTACLE_DISTANCE / LidarScan obstacle vector (obs_x_mm, obs_y_mm, min_dist_mm)
- * with latched lateral escape direction, 1.0 m hard stop boundary, ground inhibit,
+ * with latched lateral escape direction, 1.0 m hard stop/retreat boundary, ground inhibit,
  * dynamic priority ramp 80 -> 100, and braking_damping_factor 1.0 -> 0.0.
+ *
+ * Braking vs retreat contract (coordinated with CommandArbiter):
+ * - braking_damping_factor damps competing forward-motion sources (Nav/Pilot/Landing).
+ * - Inside stop_distance_m, braking_damping_factor = 0.0 fully cancels competing forward
+ *   commands while CommandArbiter preserves CA's own bounded retreat vector (clamped to
+ *   max_escape_speed_mps) so the vehicle actively retreats instead of freezing at 0 m/s.
  */
 class CollisionAvoidanceController {
 public:

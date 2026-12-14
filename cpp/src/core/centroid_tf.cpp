@@ -78,11 +78,23 @@ CentroidTransformEngine::CentroidTransformEngine(
     }
 
     for (const auto& [key, mount] : sensor_mounts_) {
-        offsets_from_centroid_[key] = {
+        const Vec3d off{
             mount.pos_xyz_m.x - centroid_xyz_.x,
             mount.pos_xyz_m.y - centroid_xyz_.y,
             mount.pos_xyz_m.z - centroid_xyz_.z,
         };
+        offsets_from_centroid_[key] = off;
+        if (key == "pixhawk_imu") {
+            known_offsets_[static_cast<std::size_t>(SensorMountId::PixhawkImu)] = off;
+        } else if (key == "here4_rtk_gps") {
+            known_offsets_[static_cast<std::size_t>(SensorMountId::Here4RtkGps)] = off;
+        } else if (key == "downward_camera") {
+            known_offsets_[static_cast<std::size_t>(SensorMountId::DownwardCamera)] = off;
+        } else if (key == "mmwave_radar_24ghz") {
+            known_offsets_[static_cast<std::size_t>(SensorMountId::MmwaveRadar24Ghz)] = off;
+        } else if (key == "lidar_3d") {
+            known_offsets_[static_cast<std::size_t>(SensorMountId::Lidar3d)] = off;
+        }
     }
 
     const auto cam_it = sensor_mounts_.find("downward_camera");
@@ -91,12 +103,38 @@ CentroidTransformEngine::CentroidTransformEngine(
     }
 }
 
-Vec3d CentroidTransformEngine::offset_from_centroid(const std::string& sensor_name) const noexcept {
-    const auto it = offsets_from_centroid_.find(sensor_name);
-    if (it == offsets_from_centroid_.end()) {
+Vec3d CentroidTransformEngine::offset_from_centroid(SensorMountId sensor) const noexcept {
+    const auto idx = static_cast<std::size_t>(sensor);
+    if (idx >= known_offsets_.size()) {
         return {};
     }
-    return it->second;
+    return known_offsets_[idx];
+}
+
+Vec3d CentroidTransformEngine::offset_from_centroid(std::string_view sensor_name) const noexcept {
+    // Fast zero-allocation lookup for all standard flight sensors
+    if (sensor_name == "mmwave_radar_24ghz") {
+        return known_offsets_[static_cast<std::size_t>(SensorMountId::MmwaveRadar24Ghz)];
+    }
+    if (sensor_name == "here4_rtk_gps") {
+        return known_offsets_[static_cast<std::size_t>(SensorMountId::Here4RtkGps)];
+    }
+    if (sensor_name == "downward_camera") {
+        return known_offsets_[static_cast<std::size_t>(SensorMountId::DownwardCamera)];
+    }
+    if (sensor_name == "lidar_3d") {
+        return known_offsets_[static_cast<std::size_t>(SensorMountId::Lidar3d)];
+    }
+    if (sensor_name == "pixhawk_imu") {
+        return known_offsets_[static_cast<std::size_t>(SensorMountId::PixhawkImu)];
+    }
+    // Zero-allocation linear fallback for custom user-supplied mounts
+    for (const auto& [key, val] : offsets_from_centroid_) {
+        if (key == sensor_name) {
+            return val;
+        }
+    }
+    return {};
 }
 
 std::optional<Vec3d> CentroidTransformEngine::rotate_body_to_ned(const Vec3d& vec_xyz,
@@ -227,7 +265,7 @@ std::optional<double> CentroidTransformEngine::compute_centroid_altitude_agl(
 
     const double tilt_cos = std::max(
         0.1, std::cos(deg_to_rad(eff_roll_deg)) * std::cos(deg_to_rad(eff_pitch_deg)));
-    const Vec3d radar_offset = offset_from_centroid("mmwave_radar_24ghz");
+    const Vec3d radar_offset = offset_from_centroid(SensorMountId::MmwaveRadar24Ghz);
     const auto rotated = rotate_body_to_ned(radar_offset, eff_roll_deg, eff_pitch_deg, 0.0);
     if (!rotated.has_value()) {
         return std::nullopt;
@@ -254,7 +292,7 @@ std::optional<Vec3d> CentroidTransformEngine::compute_centroid_ned_from_gps(
         static_cast<double>(motors.pitch_cdeg) * 0.01 - biases_.imu_pitch_bias_deg;
     const double yaw_deg = static_cast<double>(motors.yaw_cdeg) * 0.01;
 
-    const Vec3d gps_offset = offset_from_centroid("here4_rtk_gps");
+    const Vec3d gps_offset = offset_from_centroid(SensorMountId::Here4RtkGps);
     const auto offset_ned = rotate_body_to_ned(gps_offset, eff_roll_deg, eff_pitch_deg, yaw_deg);
     if (!offset_ned.has_value()) {
         return std::nullopt;
@@ -337,7 +375,7 @@ std::optional<Vec3d> CentroidTransformEngine::compute_target_offset_px(
         return std::nullopt;
     }
 
-    const Vec3d cam_offset = offset_from_centroid("downward_camera");
+    const Vec3d cam_offset = offset_from_centroid(SensorMountId::DownwardCamera);
     const double effective_height = std::max(0.10, centroid_alt_m - cam_offset.z);
     const double scale = effective_height / rz;
 
@@ -377,7 +415,7 @@ std::optional<ObstacleEstimate> CentroidTransformEngine::compute_obstacle_from_c
     if (lidar.valid == 0U || lidar.points_count == 0U || lidar.min_dist_mm < 0) {
         return std::nullopt;
     }
-    const Vec3d lidar_offset = offset_from_centroid("lidar_3d");
+    const Vec3d lidar_offset = offset_from_centroid(SensorMountId::Lidar3d);
     const Vec3d obs{
         static_cast<double>(lidar.obs_x_mm) * 0.001 + lidar_offset.x,
         static_cast<double>(lidar.obs_y_mm) * 0.001 + lidar_offset.y,

@@ -3,9 +3,11 @@
 #include "gokay/centroid_tf.hpp"
 #include "gokay/time_sync.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <thread>
 
 namespace {
 
@@ -220,6 +222,67 @@ TEST(TimeSyncAndTfTest, RejectsNanAndInfInAllInputs) {
     EXPECT_FALSE(tf.compute_target_offset_px(kNaN, 240.0, 640U, 480U, 10.0, 0.0, 0.0).has_value());
     EXPECT_FALSE(tf.compute_target_offset_px(320.0, 240.0, 640U, 480U, kInf, 0.0, 0.0).has_value());
     EXPECT_FALSE(tf.compute_target_offset_px(320.0, 240.0, 640U, 480U, 10.0, kNaN, 0.0).has_value());
+}
+
+TEST(TimeSyncAndTfTest, FixedCircularSkewRingZeroAllocTfLookupAndThreadSafety) {
+    // 1. Verify fixed SensorMountId & std::string_view lookups match exact default lever arms
+    gokay::CentroidTransformEngine tf(
+        gokay::default_sensor_mounts(), gokay::Vec3d{0.0, 0.0, 0.0});
+    const auto radar_by_id = tf.offset_from_centroid(gokay::SensorMountId::MmwaveRadar24Ghz);
+    const auto radar_by_sv = tf.offset_from_centroid(std::string_view("mmwave_radar_24ghz"));
+    EXPECT_DOUBLE_EQ(radar_by_id.x, -0.08);
+    EXPECT_DOUBLE_EQ(radar_by_id.z, 0.10);
+    EXPECT_DOUBLE_EQ(radar_by_sv.x, radar_by_id.x);
+    EXPECT_DOUBLE_EQ(radar_by_sv.z, radar_by_id.z);
+
+    // 2. Push 400 samples (> 256 ring capacity): first 144 have 30 ms skew, last 256 have 5 ms skew.
+    //    Circular ring must overwrite old entries cleanly so max/avg/p95 reflect the latest 256 samples.
+    gokay::TimeSynchronizer sync;
+    uint64_t t = 50'000'000'000ULL;
+    for (int i = 0; i < 400; ++i) {
+        t += 20'000'000ULL;
+        const uint64_t skew_ns = (i < 144) ? 30'000'000ULL : 5'000'000ULL;
+        const auto b = sync.synchronize_from_latest(
+            t,
+            make_vision(t - skew_ns, 320.0, 240.0),
+            make_gps(t, 1000, 2000, -5000),
+            make_radar(t, 5000),
+            make_motors(t),
+            std::nullopt,
+            true);
+        ASSERT_TRUE(b.has_value());
+    }
+
+    const auto st = sync.stats();
+    EXPECT_EQ(st.synced_bundles, 400ULL);
+    EXPECT_NEAR(st.skew_avg_ms, 5.0, 0.01);
+    EXPECT_NEAR(st.skew_p95_ms, 5.0, 0.01);
+    EXPECT_NEAR(st.skew_max_ms, 5.0, 0.01);
+
+    // 3. Concurrent sync + stats + offset updates (verified race-free under TSan)
+    std::atomic<bool> done{false};
+    std::thread reader([&]() {
+        while (!done.load(std::memory_order_acquire)) {
+            const auto s = sync.stats();
+            EXPECT_GE(s.synced_bundles, 400ULL);
+            sync.set_sensor_clock_offset_ms(gokay::SyncSensor::Vision, 0.0);
+        }
+    });
+    for (int i = 0; i < 300; ++i) {
+        t += 20'000'000ULL;
+        const auto b = sync.synchronize_from_latest(
+            t,
+            make_vision(t - 2'000'000ULL, 320.0, 240.0),
+            make_gps(t, 1000, 2000, -5000),
+            make_radar(t, 5000),
+            make_motors(t),
+            std::nullopt,
+            true);
+        EXPECT_TRUE(b.has_value());
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+    EXPECT_EQ(sync.stats().synced_bundles, 700ULL);
 }
 
 }  // namespace

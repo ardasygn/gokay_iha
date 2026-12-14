@@ -3,9 +3,11 @@
 #include "gokay/config.hpp"
 #include "gokay/types.hpp"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -55,6 +57,15 @@ struct ObstacleEstimate {
     double distance_m = 99.0;
 };
 
+enum class SensorMountId : uint8_t {
+    PixhawkImu = 0,
+    Here4RtkGps = 1,
+    DownwardCamera = 2,
+    MmwaveRadar24Ghz = 3,
+    Lidar3d = 4,
+    Count = 5,
+};
+
 /** Returns the default volumetric sensor mount poses (matching config/settings.py). */
 std::unordered_map<std::string, SensorMountPose> default_sensor_mounts();
 
@@ -69,7 +80,8 @@ public:
         CameraIntrinsics camera_intrinsics = {});
 
     [[nodiscard]] const Vec3d& centroid_xyz() const noexcept { return centroid_xyz_; }
-    [[nodiscard]] Vec3d offset_from_centroid(const std::string& sensor_name) const noexcept;
+    [[nodiscard]] Vec3d offset_from_centroid(SensorMountId sensor) const noexcept;
+    [[nodiscard]] Vec3d offset_from_centroid(std::string_view sensor_name) const noexcept;
 
     /**
      * Rotates a body-frame (FRD) vector to NED using ZYX Euler angles (deg).
@@ -130,6 +142,7 @@ private:
 
     std::unordered_map<std::string, SensorMountPose> sensor_mounts_;
     std::unordered_map<std::string, Vec3d> offsets_from_centroid_;
+    std::array<Vec3d, static_cast<std::size_t>(SensorMountId::Count)> known_offsets_{};
     Vec3d camera_rot_rpy_deg_{0.0, -90.0, 0.0};
     Vec3d centroid_xyz_{};
     SensorCalibrationBiases biases_{};

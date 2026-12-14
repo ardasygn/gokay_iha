@@ -105,7 +105,9 @@ AlgorithmCommand CollisionAvoidanceController::evaluate(const LidarScan& scan,
     float vy_out = 0.0f;
 
     if (dist_m <= cfg_.stop_distance_m) {
-        // Hard stop boundary: command strong retreat away from obstacle
+        // Hard stop/retreat boundary: braking_damping_factor == 0.0 cancels competing
+        // forward sources in CommandArbiter while CA emits a bounded safe retreat vector
+        // away from the obstacle (preserved by CommandArbiter and clamped below).
         const float retreat_gain =
             cfg_.max_escape_speed_mps * (0.75f + 0.25f * urgency);
         vx_out = rad_vx * retreat_gain + tang_vx * 0.35f * cfg_.max_escape_speed_mps;

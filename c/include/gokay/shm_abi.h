@@ -21,11 +21,15 @@ extern "C" {
 
 #ifdef __cplusplus
 #define GOKAY_ALIGNAS(n) alignas(n)
+#define GOKAY_ALIGNOF(t) alignof(t)
 #define GOKAY_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
 #else
 #define GOKAY_ALIGNAS(n) _Alignas(n)
+#define GOKAY_ALIGNOF(t) _Alignof(t)
 #define GOKAY_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
 #endif
+
+#define GOKAY_ALIGN64 GOKAY_ALIGNAS(64)
 
 /* ============================================================================
  * 1. Global ABI Constants & Bitmasks
@@ -41,7 +45,7 @@ extern "C" {
 #define GOKAY_TRIPLE_IDX_MASK    0x00000003U
 
 /* ============================================================================
- * 2. POSIX SHM Channel IDs (0x01 .. 0x0C)
+ * 2. POSIX SHM Channel IDs (0x01 .. 0x0D)
  * ============================================================================ */
 
 #define GOKAY_CH_SAFETY_STATE      0x01U
@@ -56,6 +60,16 @@ extern "C" {
 #define GOKAY_CH_MODULE_IDENTITY   0x0AU
 #define GOKAY_CH_CAMERA_FRAMES     0x0BU
 #define GOKAY_CH_MAVLINK_HEARTBEAT 0x0CU
+#define GOKAY_CH_BATTERY_STATUS    0x0DU
+#define GOKAY_SHM_BATTERY_STATUS   0x0DU
+
+/* Payload safety ok bitmask (gokay_safety_state_t.payload_safety_ok_mask) */
+#define GOKAY_PAYLOAD_SAFETY_BIT_SENSOR_HEALTH (1U << 0U)
+#define GOKAY_PAYLOAD_SAFETY_BIT_ACTIVE_MODULE (1U << 1U)
+#define GOKAY_PAYLOAD_SAFETY_BIT_GEOFENCE_OK   (1U << 2U)
+#define GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK    (1U << 3U)
+#define GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK     (0x0FU)
+#define GOKAY_PAYLOAD_SAFETY_VALID_MASK        (0x0FU)
 
 /* ============================================================================
  * 3. Fixed Enum-Equivalent Constants (uint8_t ABI-safe)
@@ -405,6 +419,29 @@ GOKAY_STATIC_ASSERT(sizeof(gokay_mavlink_hb_t) == 64U,
                     "gokay_mavlink_hb_t must be 64 bytes");
 GOKAY_STATIC_ASSERT(offsetof(gokay_mavlink_hb_t, crc32) == 60U,
                     "gokay_mavlink_hb_t.crc32 must be at offset 60");
+
+/* 0x0D SHM_BATTERY_STATUS (64B) - pixhawk_mavlink/power_mon -> flight_core */
+typedef struct {
+    GOKAY_ALIGN64 uint64_t seq;
+    uint64_t timestamp_ns;            /* Host monotonic publish timestamp */
+    uint64_t hw_timestamp_ns;         /* Hardware / autopilot sample timestamp */
+    uint32_t voltage_mv;              /* Pack voltage in millivolts */
+    int32_t  current_ma;              /* Pack discharge current in milliamps */
+    int16_t  pdb_temp_cdeg;           /* Optional PDB temp in 0.01 deg C */
+    uint8_t  remaining_pct;           /* Remaining capacity [0..100], 255=unknown */
+    uint8_t  cells_count;             /* Battery series cell count (e.g. 12) */
+    uint8_t  valid;                   /* 1=valid sample, 0=invalid */
+    uint8_t  source_is_simulated;     /* 1=SITL/synthetic, 0=real hardware */
+    uint8_t  _pad0[22];
+    uint32_t crc32;                   /* offset 60 */
+} gokay_battery_status_t;
+
+GOKAY_STATIC_ASSERT(sizeof(gokay_battery_status_t) == 64U,
+                    "gokay_battery_status_t must be 64 bytes");
+GOKAY_STATIC_ASSERT(GOKAY_ALIGNOF(gokay_battery_status_t) == 64U,
+                    "gokay_battery_status_t must be 64-byte aligned");
+GOKAY_STATIC_ASSERT(offsetof(gokay_battery_status_t, crc32) == 60U,
+                    "gokay_battery_status_t.crc32 must be at offset 60");
 
 /* ============================================================================
  * 6. Heap-Free IEEE 802.3 CRC32 Declaration
