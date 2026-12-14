@@ -3,12 +3,16 @@
 **28 kg MTOW Ana Taşıyıcı İHA (Mothership) + 8 kg 4x4 İKA / Modüler Görev Sistemi**
 
 [![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0%20(Native%20C11%2FC%2B%2B20)-blue.svg)](https://github.com/ardasygn/gokay_iha/releases/tag/v2.0.0)
-[![Legacy v1.0.0](https://img.shields.io/badge/Legacy-v1.0.0%20(Python)-lightgrey.svg)](https://github.com/ardasygn/gokay_iha/releases/tag/release)
+[![Legacy Branch](https://img.shields.io/badge/Branch-eski--python--ilk--mimari-lightgrey.svg)](https://github.com/ardasygn/gokay_iha/tree/eski-python-ilk-mimari)
 [![C11 / C++20](https://img.shields.io/badge/Core-C11%20%7C%20C%2B%2B20-00599C.svg)](../CMakeLists.txt)
 [![MAVLink 2.0](https://img.shields.io/badge/MAVLink-2.0%20%7C%20Pixhawk%206C-orange.svg)](https://mavlink.io/)
 [![.NET](https://img.shields.io/badge/.NET-WPF%20%26%20MAUI-purple.svg)](https://dotnet.microsoft.com/)
 [![Gazebo](https://img.shields.io/badge/Simulation-Gazebo%20Harmonic-green.svg)](https://gazebosim.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> **Depo Dalları (Temiz Ayrım):**
+> - **`native-c-cpp` (Bu Dal):** Sadece **Native C11 / C++20 + CMake** uçuş çekirdeği, Gazebo Harmonic / ArduCopter SITL köprüsü, `.NET` YKİ uygulamaları ve zorunlu ArduPilot `.param` doğrulama (`scripts/verify_ardupilot_params.py`, `tests/test_ardupilot_params.py`) dosyalarını içerir; eski Python uçuş çalışma zamanı modülleri çıkarılmıştır.
+> - **[`eski-python-ilk-mimari`](https://github.com/ardasygn/gokay_iha/tree/eski-python-ilk-mimari):** Saf Python v1 mimarisi (C/C++ veya CMake dosyası içermez).
 
 ---
 
@@ -114,14 +118,16 @@ gokay_iha/
 ├── apps/
 │   ├── aikamera/             # C# WPF AI Kamera & Manuel Kontrol Yer Kontrol İstasyonu
 │   └── GokayNavControl/      # .NET MAUI (Android / Windows) Yer Kontrol İstasyonu
+├── config/
+│   ├── ardupilot/            # Pixhawk 6C failsafe parametre seti (gokay_failsafe.param)
+│   └── modules/              # Modüler görev tanımları (modes.json)
 ├── docs/                     # Mimari kararlar (ADR), IPC sözleşmesi, C daemon tasarımı ve test planları
-├── scripts/                  # WSL2/Linux derleme, Gazebo SITL, RPi benchmark ve doğrulama araçları
+├── "elektronik devre bilgi"/ # Donanım BOM (PARCA.docx), devre şemaları ve elektronik dokümanlar
+├── scripts/                  # WSL2/Linux derleme, Gazebo SITL, RPi benchmark ve .param doğrulama
+├── storage/logs/.gitkeep     # Kara kutu veritabanı çıktı dizini
+├── tests/                    # ArduPilot failsafe .param doğrulama testi (test_ardupilot_params.py)
 ├── CMakeLists.txt            # Native C11 / C++20 CMake yapılandırması
-├── BASLAT_GAZEBO_YENI_SISTEM.bat  # Tek tık Gazebo + ArduCopter SITL + AIKamera + C++20 başlatıcı
-│
-└── [Simülasyon, Test ve v1.0.0 Referans Python Modülleri]
-    ├── algorithms/  config/  control/  core/  drivers/  mavlink/
-    ├── rf/  runtime/  sensors/  simulation/  storage/  tests/  video/  vision/
+└── BASLAT_GAZEBO_YENI_SISTEM.bat  # Tek tık Gazebo + ArduCopter SITL + AIKamera + C++20 başlatıcı
 ```
 
 ---
@@ -160,10 +166,10 @@ cmake --build build-arm64 -j
 BASLAT_GAZEBO_YENI_SISTEM.bat
 ```
 
-### 4. Referans Python Test Paketi (`v1.0.0` Uyumluluk & Simülasyon Araçları)
+### 4. ArduPilot Pixhawk 6C Failsafe `.param` Doğrulaması
 
 ```bash
-python -m unittest discover -s tests -v
+python -B -m unittest tests/test_ardupilot_params.py -v
 ```
 
 ---
