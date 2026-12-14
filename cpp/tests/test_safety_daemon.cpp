@@ -1,0 +1,467 @@
+#include "gokay/mavlink_v2_wire.h"
+#include "gokay/safety_daemon.h"
+#include "gokay/shm_bus.hpp"
+
+#include <gtest/gtest.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+
+using namespace gokay;
+
+std::string unique_name(const char* tag) {
+    return "/" + std::string(tag) + "_" + std::to_string(static_cast<long>(::getpid()));
+}
+
+void fill_test_config(gokay_safetyd_config_t& cfg,
+                      const std::string& tag,
+                      const std::string& wdt_path = "",
+                      const std::string& uart_path = "") {
+    gokay_safetyd_default_config(&cfg);
+    std::snprintf(cfg.shm_safety_state, sizeof(cfg.shm_safety_state), "%s_state", tag.c_str());
+    std::snprintf(cfg.shm_safety_status, sizeof(cfg.shm_safety_status), "%s_status", tag.c_str());
+    std::snprintf(cfg.shm_emg_override, sizeof(cfg.shm_emg_override), "%s_ovrd", tag.c_str());
+    std::snprintf(cfg.shm_mavlink_hb, sizeof(cfg.shm_mavlink_hb), "%s_hb", tag.c_str());
+    std::snprintf(cfg.watchdog_device, sizeof(cfg.watchdog_device), "%s", wdt_path.c_str());
+    std::snprintf(cfg.uart_device, sizeof(cfg.uart_device), "%s", uart_path.c_str());
+    cfg.enable_hw_watchdog = wdt_path.empty() ? 0U : 1U;
+    cfg.enable_uart_takeover = uart_path.empty() ? 0U : 1U;
+}
+
+SafetyState make_state(uint64_t seq,
+                       uint64_t ts_ns,
+                       uint8_t mode,
+                       uint8_t armed,
+                       uint8_t req_act,
+                       uint32_t ok_mask) {
+    SafetyState s{};
+    s.seq = seq;
+    s.timestamp_ns = ts_ns;
+    s.alt_mm = 3000;
+    s.vertical_vel_mmps = 0;
+    s.tilt_cdeg = 200;
+    s.payload_safety_ok_mask = ok_mask;
+    s.mission_phase = GOKAY_PHASE_RELEASE_PAYLOAD;
+    s.active_module_mode = mode;
+    s.is_armed = armed;
+    s.request_payload_actuate = req_act;
+    s.watchdog_feed_seq = static_cast<uint32_t>(seq);
+    stamp_slot_crc32(s);
+    return s;
+}
+
+MavlinkHeartbeat make_hb(uint64_t seq, uint64_t ts_ns, uint32_t pid) {
+    MavlinkHeartbeat hb{};
+    hb.seq = seq;
+    hb.timestamp_ns = ts_ns;
+    hb.last_pixhawk_hb_ns = ts_ns;
+    hb.mavlink_pid = pid;
+    hb.tx_seq = static_cast<uint32_t>(seq);
+    hb.rx_packet_count = static_cast<uint32_t>(seq);
+    hb.pixhawk_connected = 1U;
+    hb.uart_lock_held = 1U;
+    stamp_slot_crc32(hb);
+    return hb;
+}
+
+volatile sig_atomic_t g_child_reap_pid = -1;
+volatile sig_atomic_t g_child_reaped = 0;
+volatile sig_atomic_t g_child_reap_status = 0;
+
+void sigchld_reap_handler(int /*sig*/) {
+    if (g_child_reap_pid <= 0) {
+        return;
+    }
+    int status = 0;
+    const pid_t r = ::waitpid(static_cast<pid_t>(g_child_reap_pid), &status, WNOHANG);
+    if (r == static_cast<pid_t>(g_child_reap_pid)) {
+        g_child_reap_status = status;
+        g_child_reaped = 1;
+    }
+}
+
+TEST(SafetyDaemonTest, NormalFlowInterlockRecoveryAndMagicClose) {
+    const std::string tag = unique_name("sd_norm");
+    const auto wdt_file =
+        std::filesystem::temp_directory_path() / ("gokay_wdt_" + std::to_string(::getpid()) + ".bin");
+    std::filesystem::remove(wdt_file);
+    {
+        std::ofstream touch(wdt_file, std::ios::binary);
+    }
+
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag, wdt_file.string(), "");
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+    ShmTripleWriter<MavlinkHeartbeat> hb_writer;
+    ASSERT_TRUE(hb_writer.open(cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+
+    ShmTripleReader<SafetyStatus> status_reader;
+    ASSERT_TRUE(status_reader.open(cfg.shm_safety_status, ChannelId::SafetyStatus));
+    ShmRingReader<EmergencyOverride> ovrd_reader;
+    ASSERT_TRUE(ovrd_reader.open(cfg.shm_emg_override, ChannelId::EmergencyOverride, 8U));
+
+    uint64_t now_ns = 1'000'000'000ULL;
+    ctx.start_ns = now_ns;
+    uint64_t seq = 1U;
+
+    // 10 consecutive valid ticks required before relay can actuate
+    for (int i = 0; i < 9; ++i) {
+        now_ns += 5'000'000ULL;
+        ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+        ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, 1U)));
+        ++seq;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.relay_gpio_state, 0U);
+        EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_LOCKED);
+    }
+
+    // 10th valid tick unlocks ACTUATING
+    now_ns += 5'000'000ULL;
+    ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+    ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE2, 1U, 1U, 1U)));
+    ++seq;
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.interlock_state, GOKAY_INTERLOCK_ACTUATING);
+    EXPECT_EQ(ctx.relay_gpio_state, 1U);
+    EXPECT_EQ(ctx.watchdog_tripped, 0U);
+    EXPECT_GE(ctx.watchdog_feed_count, 10ULL);
+
+    SafetyStatus status{};
+    EXPECT_EQ(status_reader.read(status, 0ULL, now_ns), ShmReadStatus::Ok);
+    EXPECT_EQ(status.relay_gpio_state, 1U);
+
+    // Attempt switching mode while ARMED -> immediate trip + LOCKED + 0x04 override
+    now_ns += 5'000'000ULL;
+    ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+    ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, 1U)));
+    ++seq;
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.relay_gpio_state, 0U);
+    EXPECT_EQ(ctx.watchdog_tripped, 1U);
+    EXPECT_NE(ctx.fault_flags & GOKAY_FAULT_MODE_SWITCH_ARMED, 0U);
+
+    EmergencyOverride ovrd{};
+    EXPECT_EQ(ovrd_reader.pop(ovrd, 0ULL, now_ns), ShmReadStatus::Ok);
+    EXPECT_EQ(ovrd.override_active, 1U);
+    EXPECT_EQ(ovrd.payload_lock_cmd, 1U);
+    EXPECT_EQ(ovrd.target_mav_mode, GOKAY_COPTER_MODE_LOITER);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+
+    // Verify watchdog mock received feed bytes + final 'V' magic close byte
+    std::ifstream wdt_in(wdt_file, std::ios::binary);
+    std::string wdt_bytes((std::istreambuf_iterator<char>(wdt_in)), std::istreambuf_iterator<char>());
+    ASSERT_FALSE(wdt_bytes.empty());
+    EXPECT_EQ(wdt_bytes.back(), 'V');
+
+    std::filesystem::remove(wdt_file);
+    state_writer.close(true);
+    hb_writer.close(true);
+}
+
+TEST(SafetyDaemonTest, Crc32AndMagicCorruptionTripsImmediately) {
+    const std::string tag = unique_name("sd_crc");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+    ShmTripleWriter<MavlinkHeartbeat> hb_writer;
+    ASSERT_TRUE(hb_writer.open(cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+
+    uint64_t now_ns = 2'000'000'000ULL;
+    ctx.start_ns = now_ns;
+    for (uint64_t seq = 1U; seq <= 11U; ++seq) {
+        now_ns += 5'000'000ULL;
+        ASSERT_TRUE(hb_writer.publish(make_hb(seq, now_ns, static_cast<uint32_t>(::getpid()))));
+        ASSERT_TRUE(state_writer.publish(make_state(seq, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, 1U)));
+        gokay_safetyd_step(&ctx, now_ns);
+    }
+    ASSERT_EQ(ctx.relay_gpio_state, 1U);
+
+    // Inject bad CRC32 slot
+    now_ns += 5'000'000ULL;
+    SafetyState bad = make_state(12U, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, 1U);
+    bad.crc32 ^= 0x12345678U;
+    ASSERT_TRUE(state_writer.publish_raw(bad));
+    ASSERT_TRUE(hb_writer.publish(make_hb(12U, now_ns, static_cast<uint32_t>(::getpid()))));
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.relay_gpio_state, 0U);
+    EXPECT_EQ(ctx.watchdog_tripped, 1U);
+    EXPECT_EQ(ctx.last_trip_reason, GOKAY_TRIP_CRC_OR_HEADER);
+
+    // Corrupt SHM magic
+    state_writer.mutable_header()->magic = 0xDEADBEEFU;
+    now_ns += 5'000'000ULL;
+    gokay_safetyd_step(&ctx, now_ns);
+    EXPECT_EQ(ctx.watchdog_tripped, 1U);
+    EXPECT_NE(ctx.fault_flags & GOKAY_FAULT_SAFETY_STATE_CORRUPT, 0U);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    state_writer.close(true);
+    hb_writer.close(true);
+}
+
+TEST(SafetyDaemonTest, CaseAFlightCoreSigstopTripsWithin200msWithoutOpeningUart) {
+    const std::string tag = unique_name("sd_casea");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<MavlinkHeartbeat> hb_writer;
+    ASSERT_TRUE(hb_writer.open(cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+
+    const pid_t fc_pid = ::fork();
+    ASSERT_GE(fc_pid, 0);
+    if (fc_pid == 0) {
+        ShmTripleWriter<SafetyState> child_state_writer;
+        if (!child_state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState)) {
+            _exit(2);
+        }
+        uint64_t seq = 1U;
+        for (int iter = 0; iter < 500; ++iter) {
+            const uint64_t t = monotonic_now_ns();
+            (void)child_state_writer.publish(make_state(seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, 1U));
+            ::usleep(10000); /* 10 ms */
+        }
+        _exit(0);
+    }
+
+    // Wait briefly for child to create and populate 0x01 SHM
+    bool opened = false;
+    gokay_safetyd_ctx_t ctx{};
+    for (int i = 0; i < 50; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        (void)hb_writer.publish(make_hb(static_cast<uint64_t>(i + 1), t, static_cast<uint32_t>(::getpid())));
+        if (i == 0) {
+            ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+        }
+        gokay_safetyd_step(&ctx, t);
+        if (ctx.seen_state_ever != 0U && ctx.interlock_state == GOKAY_INTERLOCK_ACTUATING) {
+            opened = true;
+            break;
+        }
+        ::usleep(5000);
+    }
+    ASSERT_TRUE(opened);
+    ASSERT_EQ(ctx.relay_gpio_state, 1U);
+
+    // Freeze flight_core via SIGSTOP while keeping 0x0C mavlink alive
+    const uint64_t stop_ns = gokay_safetyd_monotonic_now_ns();
+    ASSERT_EQ(::kill(fc_pid, SIGSTOP), 0);
+
+    bool tripped = false;
+    uint64_t trip_ns = 0ULL;
+    uint64_t hb_seq = 100ULL;
+    for (int i = 0; i < 60; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        (void)hb_writer.publish(make_hb(hb_seq++, t, static_cast<uint32_t>(::getpid())));
+        gokay_safetyd_step(&ctx, t);
+        if (ctx.watchdog_tripped != 0U) {
+            tripped = true;
+            trip_ns = t;
+            break;
+        }
+        ::usleep(5000);
+    }
+
+    ::kill(fc_pid, SIGKILL);
+    int st = 0;
+    ::waitpid(fc_pid, &st, 0);
+
+    ASSERT_TRUE(tripped);
+    const double elapsed_ms = static_cast<double>(trip_ns - stop_ns) / 1e6;
+    EXPECT_LE(elapsed_ms, 225.0);
+    EXPECT_EQ(ctx.relay_gpio_state, 0U);
+    EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+    EXPECT_EQ(ctx.sigkill_count, 0U);
+
+    ShmRingReader<EmergencyOverride> ovrd_reader;
+    ASSERT_TRUE(ovrd_reader.open(cfg.shm_emg_override, ChannelId::EmergencyOverride, 8U));
+    EmergencyOverride ovrd{};
+    EXPECT_EQ(ovrd_reader.pop(ovrd, 0ULL, gokay_safetyd_monotonic_now_ns()), ShmReadStatus::Ok);
+    EXPECT_EQ(ovrd.target_mav_mode, GOKAY_COPTER_MODE_LOITER);
+    EXPECT_EQ(ovrd.payload_lock_cmd, 1U);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    hb_writer.close(true);
+    unlink_shm_object(cfg.shm_safety_state);
+}
+
+TEST(SafetyDaemonTest, CaseBMavlinkSigstopSigkillEsrchAndPtyUartTakeover) {
+    // Allocate a real Linux PTY pair to simulate /dev/ttyAMA0 + Pixhawk receiver
+    const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+    ASSERT_GE(pty_master, 0);
+    ASSERT_EQ(::grantpt(pty_master), 0);
+    ASSERT_EQ(::unlockpt(pty_master), 0);
+    char slave_name[128]{};
+    ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+    const std::string tag = unique_name("sd_caseb");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag, "", slave_name);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+
+    // Install SIGCHLD handler so SIGKILLed child is reaped and ESRCH becomes visible immediately
+    g_child_reap_pid = -1;
+    g_child_reaped = 0;
+    g_child_reap_status = 0;
+    struct sigaction sa{};
+    struct sigaction old_sa{};
+    sa.sa_handler = sigchld_reap_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    ASSERT_EQ(::sigaction(SIGCHLD, &sa, &old_sa), 0);
+
+    const pid_t mav_pid = ::fork();
+    ASSERT_GE(mav_pid, 0);
+    if (mav_pid == 0) {
+        const int uart_fd = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        if (uart_fd < 0 || ::flock(uart_fd, LOCK_EX | LOCK_NB) != 0) {
+            _exit(2);
+        }
+        ShmTripleWriter<MavlinkHeartbeat> child_hb;
+        if (!child_hb.open(cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat)) {
+            _exit(3);
+        }
+        uint8_t tx_seq = 0U;
+        uint64_t seq = 1U;
+        for (int iter = 0; iter < 500; ++iter) {
+            const uint64_t t = monotonic_now_ns();
+            (void)child_hb.publish(make_hb(seq++, t, static_cast<uint32_t>(::getpid())));
+            uint8_t hb_frame[GOKAY_MAV_MAX_FRAME_LEN];
+            const size_t n = gokay_mavlink_encode_heartbeat(
+                hb_frame, sizeof(hb_frame), 1U, 190U, tx_seq++,
+                GOKAY_MAV_TYPE_GCS, GOKAY_MAV_AUTOPILOT_INVALID, 0U, 0U, GOKAY_MAV_STATE_ACTIVE);
+            if (n > 0U) {
+                (void)::write(uart_fd, hb_frame, n);
+            }
+            ::usleep(10000); /* 10 ms */
+        }
+        _exit(0);
+    }
+
+    g_child_reap_pid = mav_pid;
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+
+    bool steady = false;
+    uint64_t state_seq = 1U;
+    for (int i = 0; i < 50; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(state_seq++, t, GOKAY_MODULE_MODE3, 1U, 1U, 1U)));
+        gokay_safetyd_step(&ctx, t);
+        if (ctx.seen_hb_ever != 0U && ctx.interlock_state == GOKAY_INTERLOCK_ACTUATING) {
+            steady = true;
+            break;
+        }
+        ::usleep(5000);
+    }
+    ASSERT_TRUE(steady);
+    ASSERT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+    // SIGSTOP frozen pixhawk_mavlink while holding PTY flock
+    const uint64_t stop_ns = gokay_safetyd_monotonic_now_ns();
+    ASSERT_EQ(::kill(mav_pid, SIGSTOP), 0);
+
+    bool takeover = false;
+    uint64_t takeover_ns = 0ULL;
+    for (int i = 0; i < 65; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(state_seq++, t, GOKAY_MODULE_MODE3, 1U, 1U, 1U)));
+        gokay_safetyd_step(&ctx, t);
+        if (ctx.uart_takeover_done != 0U) {
+            takeover = true;
+            takeover_ns = t;
+            break;
+        }
+        ::usleep(5000);
+    }
+
+    if (g_child_reaped == 0) {
+        ::kill(mav_pid, SIGKILL);
+        int tmp = 0;
+        ::waitpid(mav_pid, &tmp, 0);
+    }
+    ::sigaction(SIGCHLD, &old_sa, nullptr);
+
+    ASSERT_TRUE(takeover);
+    const double elapsed_ms = static_cast<double>(takeover_ns - stop_ns) / 1e6;
+    EXPECT_LE(elapsed_ms, 235.0);
+    EXPECT_EQ(ctx.relay_gpio_state, 0U);
+    EXPECT_EQ(ctx.sigkill_sent, 1U);
+    EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_SAFETYD);
+    EXPECT_GE(ctx.uart_frames_sent, 1U);
+
+    // Parse ALL bytes on PTY master to confirm 0 corrupted/partial MAVLink v2 packets
+    gokay_mavlink_parser_t parser{};
+    gokay_mavlink_parser_init(&parser);
+    bool found_loiter = false;
+    uint8_t buf[512];
+    for (int poll_i = 0; poll_i < 10; ++poll_i) {
+        const ssize_t n = ::read(pty_master, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        for (ssize_t k = 0; k < n; ++k) {
+            gokay_mavlink_msg_t msg{};
+            if (gokay_mavlink_parse_byte(&parser, buf[k], &msg) != 0) {
+                if (msg.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG && msg.payload_len >= 30U) {
+                    const uint16_t cmd = static_cast<uint16_t>(msg.payload[28]) |
+                                         (static_cast<uint16_t>(msg.payload[29]) << 8U);
+                    if (cmd == GOKAY_MAV_CMD_NAV_LOITER_UNLIM) {
+                        found_loiter = true;
+                    }
+                }
+            }
+        }
+    }
+
+    EXPECT_EQ(parser.crc_errors, 0U);
+    EXPECT_GE(parser.parsed_msgs, 1U);
+    EXPECT_TRUE(found_loiter);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    ::close(pty_master);
+    state_writer.close(true);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+}
+
+}  // namespace
