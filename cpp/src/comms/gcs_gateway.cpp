@@ -309,6 +309,34 @@ std::size_t GcsGateway::send_telemetry(const GcsTelemetrySnapshot& snap) {
         }
     }
 
+    // 8. STATUSTEXT carrying active ControlAuthority (and optional 2000ms auto-resume countdown)
+    {
+        char text[51]{};
+        const auto ctrl_sv = to_string(snap.control_authority);
+        if (snap.control_authority == ControlAuthority::ExternalGcsOverride &&
+            snap.override_resume_ms > 0U) {
+            std::snprintf(
+                text, sizeof(text), "GOKAY CTRL=%.*s RESUME_MS=%u",
+                static_cast<int>(ctrl_sv.size()), ctrl_sv.data(),
+                static_cast<unsigned>(snap.override_resume_ms));
+        } else {
+            std::snprintf(
+                text, sizeof(text), "GOKAY CTRL=%.*s",
+                static_cast<int>(ctrl_sv.size()), ctrl_sv.data());
+        }
+        const uint8_t severity =
+            (snap.control_authority == ControlAuthority::ExternalGcsOverride ||
+             snap.control_authority == ControlAuthority::CollisionAvoidance ||
+             snap.control_authority == ControlAuthority::SafetyFailsafe)
+                ? 4U /* MAV_SEVERITY_WARNING */
+                : 6U /* MAV_SEVERITY_INFO */;
+        const std::size_t n = gokay_mavlink_encode_statustext(
+            buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, severity, text);
+        if (n > 0U && broadcast_bytes(buf, n) > 0U) {
+            ++frames_sent;
+        }
+    }
+
     return frames_sent;
 }
 

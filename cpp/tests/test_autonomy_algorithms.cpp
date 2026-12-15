@@ -345,5 +345,97 @@ TEST(AutonomyAlgorithmsTest, CollisionAvoidanceRetreatNotZeroedInsideStopDistanc
     EXPECT_LT(res_boundary.cmd.vx_mps, -1.0f);
 }
 
+TEST(AutonomyAlgorithmsTest, ExternalGcsOverrideExact2000msTimeoutAndNeutralHover) {
+    PilotOverrideController pilot;  // Default input_timeout_ns must be 2000 ms
+    const uint64_t t0 = 10'000'000'000ULL;
+
+    // Neutral packet while NOT active must NOT engage override
+    pilot.set_stick_normalized(0.0f, 0.0f, 0.0f, 0.0f, false, t0);
+    EXPECT_FALSE(pilot.is_override_active(t0));
+    EXPECT_EQ(pilot.remaining_timeout_ms(t0), 0ULL);
+
+    // External YKI sends active forward command while vehicle is in NAV
+    pilot.set_stick_normalized(0.50f, 0.0f, 0.0f, 0.0f, false, t0 + 100'000'000ULL);
+    EXPECT_TRUE(pilot.is_override_active(t0 + 100'000'000ULL));
+    EXPECT_EQ(pilot.remaining_timeout_ms(t0 + 100'000'000ULL), 2000ULL);
+
+    // YKI releases sticks to neutral keepalive at +500 ms -> holds hover, does NOT extend 2000 ms deadline
+    const uint64_t t_last_active = t0 + 100'000'000ULL;
+    pilot.set_stick_normalized(0.0f, 0.0f, 0.0f, 0.0f, false, t_last_active + 500'000'000ULL);
+    EXPECT_TRUE(pilot.is_override_active(t_last_active + 500'000'000ULL));
+    const auto hover_cmd = pilot.evaluate(t_last_active + 500'000'000ULL);
+    EXPECT_FLOAT_EQ(hover_cmd.base_score, 100.0f);
+    EXPECT_FLOAT_EQ(hover_cmd.vx_mps, 0.0f);
+    EXPECT_FLOAT_EQ(hover_cmd.vy_mps, 0.0f);
+    EXPECT_FLOAT_EQ(hover_cmd.vz_mps, 0.0f);
+    EXPECT_EQ(pilot.remaining_timeout_ms(t_last_active + 500'000'000ULL), 1500ULL);
+
+    // Still active at 1999 ms after last active command
+    EXPECT_TRUE(pilot.is_override_active(t_last_active + 1'999'000'000ULL));
+    EXPECT_EQ(pilot.remaining_timeout_ms(t_last_active + 1'999'000'000ULL), 1ULL);
+
+    // Expires at exact 2000 ms -> NAV resumes cleanly
+    EXPECT_FALSE(pilot.is_override_active(t_last_active + 2'000'000'000ULL));
+    EXPECT_EQ(pilot.remaining_timeout_ms(t_last_active + 2'000'000'000ULL), 0ULL);
+    EXPECT_EQ(pilot.evaluate(t_last_active + 2'000'000'000ULL).base_score, 0.0f);
+}
+
+TEST(AutonomyAlgorithmsTest, AutonomousNavReplanNeverBacktracksAfterPilotAdvance) {
+    AutonomousNavConfig cfg;
+    cfg.acceptance_radius_m = 1.0f;
+    cfg.cruise_alt_m = 10.0f;
+    AutonomousNavigator nav(cfg);
+
+    // Scenario 1 (User's exact example):
+    // Route (20,40) -> (50,70) -> (50,100). Pilot takes over at (20,40) and flies +10N, +10E to (30,50).
+    // Even though (30,50) is closer to WP0 (20,40) than WP1 (50,70) [14.14m vs 28.28m],
+    // forward replanning MUST advance to WP1 (50,70) and NEVER backtrack to (20,40)!
+    nav.set_route({
+        Waypoint2D{20.0f, 40.0f, 10.0f},
+        Waypoint2D{50.0f, 70.0f, 10.0f},
+        Waypoint2D{50.0f, 100.0f, 10.0f},
+    });
+    nav.replan_from_position(30.0f, 50.0f);
+    ASSERT_FALSE(nav.is_route_complete());
+    EXPECT_EQ(nav.current_index(), 1U);
+    EXPECT_FLOAT_EQ(nav.current_waypoint().north_m, 50.0f);
+    EXPECT_FLOAT_EQ(nav.current_waypoint().east_m, 70.0f);
+
+    // Scenario 2: Route (0,0) -> (20,40) -> (50,70), wp_idx=1 heading toward (20,40).
+    // Pilot flies past (20,40) to (30,50). Must advance to WP2 (50,70) instead of returning to (20,40).
+    nav.set_route({
+        Waypoint2D{0.0f, 0.0f, 10.0f},
+        Waypoint2D{20.0f, 40.0f, 10.0f},
+        Waypoint2D{50.0f, 70.0f, 10.0f},
+    });
+    (void)nav.evaluate(0.0f, 0.0f, 10.0f, 0.0f, 1'000'000'000ULL);  // consumes WP0 (0,0) -> wp_idx=1
+    ASSERT_EQ(nav.current_index(), 1U);
+    nav.replan_from_position(30.0f, 50.0f);
+    EXPECT_EQ(nav.current_index(), 2U);
+    EXPECT_FLOAT_EQ(nav.current_waypoint().north_m, 50.0f);
+    EXPECT_FLOAT_EQ(nav.current_waypoint().east_m, 70.0f);
+
+    // Scenario 3: Before reaching WP0 (route (20,40) -> (50,70), UAV only reached (10,20)), keep WP0 (20,40).
+    nav.set_route({
+        Waypoint2D{20.0f, 40.0f, 10.0f},
+        Waypoint2D{50.0f, 70.0f, 10.0f},
+    });
+    nav.replan_from_position(10.0f, 20.0f);
+    EXPECT_EQ(nav.current_index(), 0U);
+
+    // Scenario 4: Pilot skips an entire intermediate sweep segment (jumps from seg 0 to seg 2) -> picks WP3.
+    nav.set_route({
+        Waypoint2D{0.0f, 0.0f, 10.0f},
+        Waypoint2D{0.0f, 30.0f, 10.0f},
+        Waypoint2D{10.0f, 30.0f, 10.0f},
+        Waypoint2D{10.0f, 0.0f, 10.0f},
+    });
+    (void)nav.evaluate(0.0f, 0.0f, 10.0f, 0.0f, 2'000'000'000ULL);
+    nav.replan_from_position(10.0f, 18.0f);
+    EXPECT_EQ(nav.current_index(), 3U);
+    EXPECT_FLOAT_EQ(nav.current_waypoint().north_m, 10.0f);
+    EXPECT_FLOAT_EQ(nav.current_waypoint().east_m, 0.0f);
+}
+
 }  // namespace
 }  // namespace gokay

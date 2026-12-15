@@ -6,9 +6,29 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace gokay {
+
+enum class ControlAuthority : uint8_t {
+    AutonomousNav = 0,
+    ExternalGcsOverride = 1,
+    ManualMode = 2,
+    CollisionAvoidance = 3,
+    SafetyFailsafe = 4,
+};
+
+constexpr std::string_view to_string(ControlAuthority a) noexcept {
+    switch (a) {
+        case ControlAuthority::AutonomousNav: return "AUTO_NAV";
+        case ControlAuthority::ExternalGcsOverride: return "EXT_YKI";
+        case ControlAuthority::ManualMode: return "MANUAL";
+        case ControlAuthority::CollisionAvoidance: return "COLLISION";
+        case ControlAuthority::SafetyFailsafe: return "FAILSAFE";
+    }
+    return "AUTO_NAV";
+}
 
 struct GcsGatewayConfig {
     std::string bind_ip{"0.0.0.0"};
@@ -53,6 +73,8 @@ struct GcsTelemetrySnapshot {
     uint32_t custom_mode{GOKAY_COPTER_MODE_GUIDED};
     MissionPhase phase{MissionPhase::Idle};
     ModuleMode module_mode{ModuleMode::None};
+    ControlAuthority control_authority{ControlAuthority::AutonomousNav};
+    uint16_t override_resume_ms{0U};
 };
 
 using GcsCommandHandler = std::function<uint8_t(const gokay_mav_command_long_t&)>;

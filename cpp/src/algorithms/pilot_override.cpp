@@ -45,8 +45,19 @@ void PilotOverrideController::set_stick_normalized(float pitch_norm,
         (std::abs(roll_norm_) > 0.0f) ||
         (std::abs(throttle_norm_) > 0.0f) ||
         (std::abs(yaw_norm_) > 0.0f);
-    active_ = override_switch || sticks_moved;
-    last_input_ns_ = now_ns;
+    switch_held_ = override_switch;
+    if (override_switch || sticks_moved) {
+        active_ = true;
+        last_input_ns_ = now_ns;
+    } else if (active_ &&
+               (last_input_ns_ == 0ULL || now_ns < last_input_ns_ ||
+                (now_ns - last_input_ns_) < cfg_.input_timeout_ns)) {
+        // External GCS is sending neutral-stick keepalives within the 2000ms window:
+        // hold hover cleanly without extending last_input_ns_ so NAV auto-resumes on time.
+        active_ = true;
+    } else {
+        active_ = false;
+    }
 }
 
 void PilotOverrideController::set_rc_pwm(uint16_t roll_us,
@@ -66,6 +77,7 @@ void PilotOverrideController::set_rc_pwm(uint16_t roll_us,
 
 void PilotOverrideController::clear() noexcept {
     active_ = false;
+    switch_held_ = false;
     pitch_norm_ = 0.0f;
     roll_norm_ = 0.0f;
     throttle_norm_ = 0.0f;
@@ -80,7 +92,22 @@ bool PilotOverrideController::is_override_active(uint64_t now_ns) const noexcept
     if (last_input_ns_ == 0ULL || now_ns < last_input_ns_) {
         return true;
     }
-    return (now_ns - last_input_ns_) <= cfg_.input_timeout_ns;
+    return (now_ns - last_input_ns_) < cfg_.input_timeout_ns;
+}
+
+uint64_t PilotOverrideController::remaining_timeout_ms(uint64_t now_ns) const noexcept {
+    if (!is_override_active(now_ns)) {
+        return 0ULL;
+    }
+    if (last_input_ns_ == 0ULL || now_ns < last_input_ns_) {
+        return (cfg_.input_timeout_ns + 999'999ULL) / 1'000'000ULL;
+    }
+    const uint64_t elapsed = now_ns - last_input_ns_;
+    if (elapsed >= cfg_.input_timeout_ns) {
+        return 0ULL;
+    }
+    const uint64_t rem_ns = cfg_.input_timeout_ns - elapsed;
+    return (rem_ns + 999'999ULL) / 1'000'000ULL;
 }
 
 AlgorithmCommand PilotOverrideController::evaluate(uint64_t now_ns) const noexcept {

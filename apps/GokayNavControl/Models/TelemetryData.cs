@@ -31,6 +31,8 @@ namespace GokayNavControl.Models
         private int _pingMs = 0;
         private string _activeModuleMode = "NONE";
         private string _missionPhase = "IDLE";
+        private string _controlAuthority = "AUTO_NAV";
+        private int _overrideResumeMs = 0;
         private string _lastCommandAckText = "KOMUT YOK";
 
         public string FlightMode
@@ -293,6 +295,69 @@ namespace GokayNavControl.Models
             get => _missionPhase;
             set => SetField(ref _missionPhase, string.IsNullOrWhiteSpace(value) ? "IDLE" : value.Trim());
         }
+
+        public string ControlAuthority
+        {
+            get => _controlAuthority;
+            set
+            {
+                string normalized = string.IsNullOrWhiteSpace(value) ? "AUTO_NAV" : value.Trim().ToUpperInvariant();
+                if (SetField(ref _controlAuthority, normalized))
+                {
+                    OnPropertyChanged(nameof(ControlAuthorityDisplayText));
+                    OnPropertyChanged(nameof(ControlAuthorityBadgeColor));
+                    OnPropertyChanged(nameof(IsExternalControlOverride));
+                    OnPropertyChanged(nameof(ControlAuthorityBannerText));
+                }
+            }
+        }
+
+        public int OverrideResumeMs
+        {
+            get => _overrideResumeMs;
+            set
+            {
+                int clamped = value < 0 ? 0 : value;
+                if (SetField(ref _overrideResumeMs, clamped))
+                {
+                    OnPropertyChanged(nameof(ControlAuthorityDisplayText));
+                    OnPropertyChanged(nameof(ControlAuthorityBannerText));
+                }
+            }
+        }
+
+        public bool IsExternalControlOverride =>
+            ControlAuthority == "EXT_YKI" || ControlAuthority == "COLLISION" || ControlAuthority == "FAILSAFE";
+
+        public string ControlAuthorityDisplayText => ControlAuthority switch
+        {
+            "EXT_YKI" => OverrideResumeMs > 0
+                ? $"⚠ HARİCİ YKI ({OverrideResumeMs / 1000.0:F1}s)"
+                : "⚠ HARİCİ YKI",
+            "MANUAL" => "KONTROL: MANUEL",
+            "COLLISION" => "🛡 ENGEL KAÇINMA",
+            "FAILSAFE" => "⛔ FAILSAFE",
+            _ => "KONTROL: OTONOM NAV"
+        };
+
+        public string ControlAuthorityBadgeColor => ControlAuthority switch
+        {
+            "EXT_YKI" => "#F59E0B",
+            "MANUAL" => "#38BDF8",
+            "COLLISION" => "#EF4444",
+            "FAILSAFE" => "#DC2626",
+            _ => "#10B981"
+        };
+
+        public string ControlAuthorityBannerText => ControlAuthority switch
+        {
+            "EXT_YKI" => OverrideResumeMs > 0
+                ? $"⚠ KONTROL HARİCİ YKI'DA — KOMUT KESİLİRSE {OverrideResumeMs / 1000.0:F1} SN SONRA OTONOM NAV KALDIĞI YERDEN DEVAM EDECEK"
+                : "⚠ KONTROL HARİCİ YKI'DA — KOMUT KESİLİNCE 2.0 SN SONRA OTONOM NAV KALDIĞI YERDEN DEVAM EDECEK",
+            "COLLISION" => "🛡 ENGEL KAÇINMA HAKEMİ AKTİF — ÇARPIŞMA ÖNLEME YÖNLENDİRMESİ",
+            "FAILSAFE" => "⛔ GÜVENLİK FAILSAFE DEVREDE — KONTROL KORUMA MODUNDA",
+            _ => string.Empty
+        };
 
         public string LastCommandAckText
         {

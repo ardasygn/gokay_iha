@@ -626,6 +626,8 @@ int main(int argc, char** argv) {
     uint32_t rf_tick = 0U;
     bool logged_sim_battery_fallback = false;
     bool logged_live_battery = false;
+    bool nav_overridden_by_gcs = false;
+    uint64_t override_resume_ms_obs = 0ULL;
 
     auto start_autonomous_mission = [&](uint64_t now_ns) {
         if (mission_completed_once || payload_confirmed) {
@@ -641,6 +643,8 @@ int main(int argc, char** argv) {
         landing.reset();
         vision_runner.verifier().reset();
         pilot_override.clear();
+        nav_overridden_by_gcs = false;
+        override_resume_ms_obs = 0ULL;
         manual_disarmed = false;
         manual_airborne = false;
         payload_confirmed = false;
@@ -666,6 +670,8 @@ int main(int argc, char** argv) {
         manual_disarmed = !bridge.autopilot_armed();
         manual_airborne = (uav_alt_obs >= 0.45);
         pilot_override.clear();
+        nav_overridden_by_gcs = false;
+        override_resume_ms_obs = 0ULL;
         ctrl_mode = SitlControlMode::ManualControl;
         std::printf("\n[+] MANUEL KONTROL MODU AKTIF (GokayNavControl Mobil / AIKamera | Motor ARM/DISARM & Gaz Hazir)\n");
         print_telemetry_header();
@@ -868,7 +874,12 @@ int main(int argc, char** argv) {
         }
 
         // Helper: stream 10 Hz telemetry snapshot to YKI & VDS
-        auto send_yki_snap = [&](MissionPhase ph, float vx_obs, float vy_obs, float vz_obs) {
+        auto send_yki_snap = [&](MissionPhase ph,
+                                 float vx_obs,
+                                 float vy_obs,
+                                 float vz_obs,
+                                 ControlAuthority ctrl_auth = ControlAuthority::AutonomousNav,
+                                 uint16_t resume_ms = 0U) {
             if ((seq_ctr % 5ULL) == 0ULL && gcs->is_open()) {
                 GcsTelemetrySnapshot snap{};
                 snap.time_usec = now_ns / 1000ULL;
@@ -904,6 +915,8 @@ int main(int argc, char** argv) {
                 snap.custom_mode = bridge.autopilot_custom_mode();
                 snap.phase = ph;
                 snap.module_mode = core->profile_manager().active_mode();
+                snap.control_authority = ctrl_auth;
+                snap.override_resume_ms = resume_ms;
                 (void)gcs->send_telemetry(snap);
             }
         };
@@ -1096,6 +1109,11 @@ int main(int argc, char** argv) {
                     if ((manual_airborne || uav_alt_obs >= 0.45) &&
                         ctrl_mode == SitlControlMode::ManualControl &&
                         any_input && bridge.autopilot_custom_mode() != GOKAY_COPTER_MODE_GUIDED) {
+                        (void)bridge.send_set_mode(GOKAY_COPTER_MODE_GUIDED);
+                    }
+                    if (ctrl_mode == SitlControlMode::AutonomousMission &&
+                        any_input &&
+                        bridge.autopilot_custom_mode() != GOKAY_COPTER_MODE_GUIDED) {
                         (void)bridge.send_set_mode(GOKAY_COPTER_MODE_GUIDED);
                     }
                     const bool hold_switch =
@@ -1381,8 +1399,35 @@ int main(int argc, char** argv) {
             const auto vres = vision_runner.process_frame(
                 frame, static_cast<float>(std::max(0.2, uav_alt_obs)), 0.02f, now_ns);
 
-            if (pilot_override.is_override_active(now_ns)) {
+            const bool gcs_override_now =
+                (ctrl_mode == SitlControlMode::AutonomousMission) &&
+                pilot_override.is_override_active(now_ns);
+            if (!nav_overridden_by_gcs && gcs_override_now) {
+                nav_overridden_by_gcs = true;
+                std::printf(
+                    "\n[!] HARICI YKI KONTROLU DEVRALDI (OTONOM NAV DURAKLATILDI -> 2000 ms komut kesilirse kaldigi yerden devam)\n");
+                std::fflush(stdout);
+            } else if (nav_overridden_by_gcs && !gcs_override_now) {
+                nav_overridden_by_gcs = false;
+                nav.replan_from_position(static_cast<float>(uav_n_obs), static_cast<float>(uav_e_obs));
+                if (nav.has_current_waypoint()) {
+                    const auto wp = nav.current_waypoint();
+                    std::printf(
+                        "\n[+] YKI 2000 ms KESINTI -> OTONOM NAV KALDIGI YERDEN DEVAM: pos=(%.1f, %.1f) -> WP#%zu (%.1f, %.1f)\n",
+                        uav_n_obs, uav_e_obs, nav.current_index(), wp.north_m, wp.east_m);
+                } else {
+                    std::printf(
+                        "\n[+] YKI 2000 ms KESINTI -> KONUMDA ROTA TAMAMLANDI: pos=(%.1f, %.1f)\n",
+                        uav_n_obs, uav_e_obs);
+                }
+                std::fflush(stdout);
+            }
+
+            if (gcs_override_now) {
+                override_resume_ms_obs = pilot_override.remaining_timeout_ms(now_ns);
                 core->submit_raw_command(pilot_override.evaluate(now_ns), now_ns);
+            } else {
+                override_resume_ms_obs = 0ULL;
             }
 
             // Submit 3D Tree Collision Avoidance (dynamic score 85 -> 150)
@@ -1398,7 +1443,10 @@ int main(int argc, char** argv) {
             }
 
             bool req_act = false;
-            if (phase_now == MissionPhase::ReturnToHome || phase_now == MissionPhase::Rtl) {
+            if (gcs_override_now) {
+                // While external YKI commands are active (or within 2000 ms grace hold),
+                // keep NAV/Landing paused so autonomous guidance does not fight the pilot.
+            } else if (phase_now == MissionPhase::ReturnToHome || phase_now == MissionPhase::Rtl) {
                 nav.trigger_rtl();
                 core->submit_raw_command(
                     nav.evaluate(static_cast<float>(uav_n_obs),
@@ -1491,7 +1539,24 @@ int main(int argc, char** argv) {
                        ? MissionPhase::Idle
                        : MissionPhase::CruiseToTarget)
                 : fstep.phase;
-        send_yki_snap(telemetry_phase, fstep.final_cmd.vx_mps, fstep.final_cmd.vy_mps, fstep.final_cmd.vz_mps);
+        ControlAuthority active_authority = ControlAuthority::AutonomousNav;
+        if (fstep.final_cmd.watchdog_tripped != 0U || fstep.phase == MissionPhase::EmergencyHold) {
+            active_authority = ControlAuthority::SafetyFailsafe;
+        } else if (static_cast<AlgorithmSourceId>(fstep.final_cmd.dominant_source_id) ==
+                   AlgorithmSourceId::CollisionAvoidance) {
+            active_authority = ControlAuthority::CollisionAvoidance;
+        } else if (nav_overridden_by_gcs) {
+            active_authority = ControlAuthority::ExternalGcsOverride;
+        } else if (ctrl_mode == SitlControlMode::ManualControl) {
+            active_authority = ControlAuthority::ManualMode;
+        }
+        send_yki_snap(
+            telemetry_phase,
+            fstep.final_cmd.vx_mps,
+            fstep.final_cmd.vy_mps,
+            fstep.final_cmd.vz_mps,
+            active_authority,
+            static_cast<uint16_t>(std::min<uint64_t>(override_resume_ms_obs, 65535ULL)));
 
         if ((seq_ctr % 10ULL) == 0ULL && blackbox.is_running()) {
             const auto dom_sv = to_string(static_cast<AlgorithmSourceId>(fstep.final_cmd.dominant_source_id));
@@ -1522,9 +1587,17 @@ int main(int argc, char** argv) {
             }
             const auto dom_sv = to_string(static_cast<AlgorithmSourceId>(fstep.final_cmd.dominant_source_id));
             const auto mod_sv = to_string(core->profile_manager().active_mode());
-            const char* mode_tag = (ctrl_mode == SitlControlMode::ManualControl)
-                                       ? (bridge.autopilot_armed() ? "MANUEL [ARMED]" : "MANUEL [DISARM]")
-                                       : algo_label(current_algo);
+            char mode_tag_buf[24]{};
+            const char* mode_tag = nullptr;
+            if (ctrl_mode == SitlControlMode::ManualControl) {
+                mode_tag = bridge.autopilot_armed() ? "MANUEL [ARMED]" : "MANUEL [DISARM]";
+            } else if (nav_overridden_by_gcs) {
+                std::snprintf(mode_tag_buf, sizeof(mode_tag_buf), "EXT-YKI %.1fs",
+                              static_cast<double>(override_resume_ms_obs) / 1000.0);
+                mode_tag = mode_tag_buf;
+            } else {
+                mode_tag = algo_label(current_algo);
+            }
             char tree_buf[24]{};
             if (nearest_tree_dist_m < 30.0) {
                 std::snprintf(tree_buf, sizeof(tree_buf), "%s %.1fm", nearest_tree_name, nearest_tree_dist_m);

@@ -11,7 +11,7 @@ struct PilotOverrideConfig {
     float max_xy_mps{6.0f};
     float max_z_mps{2.5f};
     float max_yaw_rate_dps{60.0f};
-    uint64_t input_timeout_ns{500'000'000ULL};
+    uint64_t input_timeout_ns{2'000'000'000ULL};
     float base_score{100.0f};
 };
 
@@ -42,6 +42,8 @@ public:
 
     [[nodiscard]] AlgorithmCommand evaluate(uint64_t now_ns) const noexcept;
     [[nodiscard]] bool is_override_active(uint64_t now_ns) const noexcept;
+    [[nodiscard]] uint64_t remaining_timeout_ms(uint64_t now_ns) const noexcept;
+    [[nodiscard]] bool is_switch_held() const noexcept { return switch_held_; }
 
 private:
     float apply_deadzone(float v) const noexcept;
@@ -49,6 +51,7 @@ private:
 
     PilotOverrideConfig cfg_{};
     bool active_{false};
+    bool switch_held_{false};
     float pitch_norm_{0.0f};
     float roll_norm_{0.0f};
     float throttle_norm_{0.0f};

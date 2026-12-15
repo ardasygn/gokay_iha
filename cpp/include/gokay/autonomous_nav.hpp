@@ -76,6 +76,10 @@ public:
                                             uint64_t now_ns) noexcept;
 
     [[nodiscard]] bool is_route_complete() const noexcept { return route_complete_; }
+    [[nodiscard]] bool has_current_waypoint() const noexcept { return !route_complete_ && wp_idx_ < route_.size(); }
+    [[nodiscard]] Waypoint2D current_waypoint() const noexcept {
+        return has_current_waypoint() ? route_[wp_idx_] : Waypoint2D{};
+    }
     [[nodiscard]] bool home_latched() const noexcept { return home_latched_; }
     [[nodiscard]] Waypoint2D home_position() const noexcept { return home_; }
     [[nodiscard]] std::size_t waypoint_count() const noexcept { return route_.size(); }

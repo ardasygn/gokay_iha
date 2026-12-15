@@ -166,6 +166,19 @@
                         <Border
                             Padding="10,4"
                             BackgroundColor="#141D2E"
+                            Stroke="{Binding ControlAuthorityBadgeColor}"
+                            StrokeShape="RoundRectangle 10"
+                            StrokeThickness="1"
+                            VerticalOptions="Center">
+                            <Label
+                                FontAttributes="Bold"
+                                FontSize="11"
+                                Text="{Binding ControlAuthorityDisplayText}"
+                                TextColor="{Binding ControlAuthorityBadgeColor}" />
+                        </Border>
+                        <Border
+                            Padding="10,4"
+                            BackgroundColor="#141D2E"
                             Stroke="{Binding ActiveModuleBadgeColor}"
                             StrokeShape="RoundRectangle 10"
                             StrokeThickness="1"
@@ -193,22 +206,37 @@
                 </Grid>
             </Border>
 
-            <!--  BAĞLANTI KOPTU UYARI ŞERİDİ (>3 SN WATCHDOG)  -->
-            <Border
-                Grid.Row="1"
-                IsVisible="{Binding IsLinkLost}"
-                BackgroundColor="#7F1D1D"
-                Stroke="#EF4444"
-                StrokeShape="RoundRectangle 12"
-                StrokeThickness="1"
-                Padding="12,6">
-                <Label
-                    FontAttributes="Bold"
-                    FontSize="12"
-                    HorizontalTextAlignment="Center"
-                    Text="{Binding LinkAlertText}"
-                    TextColor="#FEE2E2" />
-            </Border>
+            <!--  UYARI ŞERİTLERİ (>3 SN WATCHDOG & KONTROL DEVRİ)  -->
+            <VerticalStackLayout Grid.Row="1" Spacing="4">
+                <Border
+                    IsVisible="{Binding IsLinkLost}"
+                    BackgroundColor="#7F1D1D"
+                    Stroke="#EF4444"
+                    StrokeShape="RoundRectangle 12"
+                    StrokeThickness="1"
+                    Padding="12,6">
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="12"
+                        HorizontalTextAlignment="Center"
+                        Text="{Binding LinkAlertText}"
+                        TextColor="#FEE2E2" />
+                </Border>
+                <Border
+                    IsVisible="{Binding IsExternalControlOverride}"
+                    BackgroundColor="#451A03"
+                    Stroke="{Binding ControlAuthorityBadgeColor}"
+                    StrokeShape="RoundRectangle 12"
+                    StrokeThickness="1"
+                    Padding="12,6">
+                    <Label
+                        FontAttributes="Bold"
+                        FontSize="12"
+                        HorizontalTextAlignment="Center"
+                        Text="{Binding ControlAuthorityBannerText}"
+                        TextColor="#FEF3C7" />
+                </Border>
+            </VerticalStackLayout>
 
             <!--  KUMANDA GÖVDESİ: SOL PAD | ORTA PANEL | SAĞ PAD  -->
             <Grid

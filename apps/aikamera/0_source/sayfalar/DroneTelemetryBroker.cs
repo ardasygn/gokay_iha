@@ -15,7 +15,9 @@ namespace sayfalar
         int SatellitesVisible = 0,
         byte GpsFixType = 0,
         double? LidarDistanceM = null,
-        string ActiveModule = "NONE"
+        string ActiveModule = "NONE",
+        string ControlAuthority = "AUTO_NAV",
+        int OverrideResumeMs = 0
     );
 
     public static class DroneTelemetryBroker
@@ -109,6 +111,30 @@ namespace sayfalar
             }
 
             return false;
+        }
+
+        public static bool TryParseControlAuthorityFromStatusText(
+            string? statusText,
+            out string authority,
+            out int resumeMs)
+        {
+            authority = "AUTO_NAV";
+            resumeMs = 0;
+            if (string.IsNullOrWhiteSpace(statusText)) return false;
+
+            string upper = statusText.TrimEnd('\0', ' ').Trim().ToUpperInvariant();
+            var match = Regex.Match(
+                upper,
+                @"\bCTRL\s*[:=]\s*(AUTO_NAV|EXT_YKI|MANUAL|COLLISION|FAILSAFE)\b");
+            if (!match.Success) return false;
+
+            authority = match.Groups[1].Value;
+            var resMatch = Regex.Match(upper, @"\bRESUME_MS\s*[:=]\s*(\d+)\b");
+            if (resMatch.Success && int.TryParse(resMatch.Groups[1].Value, out int parsedMs))
+            {
+                resumeMs = Math.Max(0, parsedMs);
+            }
+            return true;
         }
     }
 }
