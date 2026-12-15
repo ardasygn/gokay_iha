@@ -340,6 +340,24 @@ std::size_t GcsGateway::send_telemetry(const GcsTelemetrySnapshot& snap) {
     return frames_sent;
 }
 
+bool GcsGateway::send_status_text(uint8_t severity, std::string_view text) {
+    if (sock_fd_ < 0 || peers_.empty() || text.empty()) {
+        return false;
+    }
+    char buf_txt[51]{};
+    const std::size_t copy_len = std::min<std::size_t>(text.size(), 50U);
+    std::memcpy(buf_txt, text.data(), copy_len);
+    buf_txt[copy_len] = '\0';
+
+    uint8_t buf[GOKAY_MAV_MAX_FRAME_LEN]{};
+    const std::size_t n = gokay_mavlink_encode_statustext(
+        buf, sizeof(buf), cfg_.sysid, cfg_.compid, tx_seq_++, severity, buf_txt);
+    if (n == 0U) {
+        return false;
+    }
+    return broadcast_bytes(buf, n) > 0U;
+}
+
 std::size_t GcsGateway::poll_rx(const GcsCommandHandler& handler,
                                 const GcsManualControlHandler& manual_handler) {
     if (sock_fd_ < 0) {

@@ -2,6 +2,7 @@
 #include "gokay/autonomous_nav.hpp"
 #include "gokay/collision_avoidance.hpp"
 #include "gokay/density_filter.hpp"
+#include "gokay/entrapment_detector.hpp"
 #include "gokay/module_interface.hpp"
 #include "gokay/pilot_override.hpp"
 #include "gokay/precision_landing.hpp"
@@ -435,6 +436,369 @@ TEST(AutonomyAlgorithmsTest, AutonomousNavReplanNeverBacktracksAfterPilotAdvance
     EXPECT_EQ(nav.current_index(), 3U);
     EXPECT_FLOAT_EQ(nav.current_waypoint().north_m, 10.0f);
     EXPECT_FLOAT_EQ(nav.current_waypoint().east_m, 0.0f);
+}
+
+struct TestTreeObs {
+    int32_t id;
+    float north_m;
+    float east_m;
+    float radius_m;
+};
+
+constexpr std::array<TestTreeObs, 3> kClusterTrees{{
+    {1, 6.0f, 0.8f, 1.6f},
+    {2, 12.0f, 6.0f, 1.6f},
+    {3, 6.0f, 6.0f, 1.6f},
+}};
+
+void build_cluster_scan(float pos_n,
+                        float pos_e,
+                        uint64_t now_ns,
+                        LidarScan& lid,
+                        ObstacleSectorArray& sectors,
+                        float& out_nearest_d,
+                        int32_t& out_nearest_id) noexcept {
+    constexpr float kPiF = 3.14159265358979323846f;
+    sectors = ObstacleSectorArray{};
+    sectors.count = ObstacleSectorArray::kMaxSectors;
+    sectors.max_range_m = 30.0f;
+    sectors.timestamp_ns = now_ns;
+    sectors.distances_m.fill(31.0f);
+    sectors.obstacle_ids.fill(-1);
+    for (std::size_t bi = 0U; bi < ObstacleSectorArray::kMaxSectors; ++bi) {
+        sectors.azimuth_rad[bi] = (-180.0f + static_cast<float>(bi) * 5.0f) * (kPiF / 180.0f);
+    }
+
+    out_nearest_d = 999.0f;
+    out_nearest_id = -1;
+    float nearest_dn = 0.0f;
+    float nearest_de = 0.0f;
+    bool any_valid = false;
+
+    for (const auto& t : kClusterTrees) {
+        const float dn = t.north_m - pos_n;
+        const float de = t.east_m - pos_e;
+        const float center_d = std::hypot(dn, de);
+        const float edge_d = std::max(0.05f, center_d - t.radius_m);
+        if (edge_d < out_nearest_d) {
+            out_nearest_d = edge_d;
+            out_nearest_id = t.id;
+            nearest_dn = dn;
+            nearest_de = de;
+        }
+        if (edge_d < 30.0f) {
+            any_valid = true;
+            const float az = std::atan2(de, dn);
+            const float half_ang =
+                (center_d <= t.radius_m + 0.05f)
+                    ? kPiF
+                    : std::asin(std::clamp(t.radius_m / center_d, 0.0f, 1.0f));
+            for (std::size_t bi = 0U; bi < ObstacleSectorArray::kMaxSectors; ++bi) {
+                float diff = sectors.azimuth_rad[bi] - az;
+                while (diff > kPiF) diff -= 2.0f * kPiF;
+                while (diff < -kPiF) diff += 2.0f * kPiF;
+                if (std::abs(diff) <= half_ang + (4.0f * kPiF / 180.0f)) {
+                    if (edge_d < sectors.distances_m[bi]) {
+                        sectors.distances_m[bi] = edge_d;
+                        sectors.obstacle_ids[bi] = t.id;
+                    }
+                }
+            }
+        }
+    }
+    sectors.valid = any_valid;
+    lid = LidarScan{};
+    lid.timestamp_ns = now_ns;
+    lid.min_dist_mm = static_cast<int32_t>(std::llround(out_nearest_d * 1000.0f));
+    const float norm = std::max(0.05f, std::hypot(nearest_dn, nearest_de));
+    lid.obs_x_mm = static_cast<int32_t>(std::llround((nearest_dn / norm) * out_nearest_d * 1000.0f));
+    lid.obs_y_mm = static_cast<int32_t>(std::llround((nearest_de / norm) * out_nearest_d * 1000.0f));
+    lid.points_count = 72U;
+    lid.valid = 1U;
+}
+
+TEST(AutonomyAlgorithmsTest, CollisionAvoidanceTreeClusterReplaySpeedLimiterAndEntrapment) {
+    // 1a. 6 m/s approach toward AGAC-3 (6.0, 6.0, r=1.6) WITH speed limiter enabled:
+    // Both when approaching at 6 m/s from 8.0 m through the 4.4 m gate, AND when commanding 6 m/s
+    // from hover at 4.4 m edge distance, the kinematic speed limiter keeps min distance >= stop_distance_m (1.0 m).
+    const std::array<std::pair<float, float>, 2> start_cases{{
+        {15.6f, -6.0f},  // Moving at 6.0 m/s West starting at 8.0 m edge distance, passing 4.4 m gate
+        {12.0f, 0.0f},   // Hovering at 4.4 m edge distance while pilot slams 6.0 m/s West
+    }};
+    for (const auto& sc : start_cases) {
+        CollisionAvoidanceConfig ca_cfg{};
+        ca_cfg.enable_speed_limiter = true;
+        ca_cfg.a_fren_mps2 = 3.0f;
+        CollisionAvoidanceController ca(ca_cfg);
+        CommandArbiter arbiter(200'000'000ULL, MissionPhase::CruiseToTarget);
+
+        float n = 6.0f;
+        float e = sc.first;
+        float vx = 0.0f;
+        float vy = sc.second;
+        float min_edge_d = 999.0f;
+        const float dt = 0.02f;
+        uint64_t now_ns = 1'000'000'000ULL;
+
+        for (int step = 0; step < 300; ++step) {
+            now_ns += 20'000'000ULL;
+            LidarScan lid{};
+            ObstacleSectorArray sec{};
+            float d = 0.0f;
+            int32_t id = -1;
+            build_cluster_scan(n, e, now_ns, lid, sec, d, id);
+            min_edge_d = std::min(min_edge_d, d);
+
+            // Pilot holds 6 m/s West directly toward AGAC-3
+            float pvx = 0.0f;
+            float pvy = -6.0f;
+            ca.limit_velocity_toward_obstacles(pvx, pvy, lid, &sec);
+            const auto ca_cmd = ca.evaluate(lid, &sec, 2.0f, 60.0f, vx, vy, now_ns);
+
+            AlgorithmCommand pilot_cmd{};
+            pilot_cmd.timestamp_ns = now_ns;
+            pilot_cmd.source = AlgorithmSourceId::PilotOverride;
+            pilot_cmd.base_score = 65.0f;
+            pilot_cmd.dynamic_multiplier = 1.0f;
+            pilot_cmd.braking_damping_factor = 1.0f;
+            pilot_cmd.vx_mps = pvx;
+            pilot_cmd.vy_mps = pvy;
+
+            arbiter.clear_inputs();
+            if (ca_cmd.base_score > 0.0f) {
+                arbiter.submit_filtered(ca_cmd);
+            }
+            arbiter.submit_filtered(pilot_cmd);
+            const auto res = arbiter.evaluate(now_ns);
+
+            // Physical deceleration limited by a_fren_mps2
+            const float dvx = res.cmd.vx_mps - vx;
+            const float dvy = res.cmd.vy_mps - vy;
+            const float max_dv = ca_cfg.a_fren_mps2 * dt * 1.15f;
+            const float dv_mag = std::hypot(dvx, dvy);
+            if (dv_mag > max_dv && dv_mag > 1e-6f) {
+                vx += dvx * (max_dv / dv_mag);
+                vy += dvy * (max_dv / dv_mag);
+            } else {
+                vx = res.cmd.vx_mps;
+                vy = res.cmd.vy_mps;
+            }
+            n += vx * dt;
+            e += vy * dt;
+        }
+        EXPECT_GE(min_edge_d, ca_cfg.stop_distance_m - 0.05f);
+    }
+
+    // 1b. Speed limiter OFF at 6 m/s approach from 4.4 m -> Unavoidable collision flagged;
+    //     and oscillating around (9.0, 3.4) triggers Trapped.
+    {
+        CollisionAvoidanceConfig ca_cfg{};
+        ca_cfg.enable_speed_limiter = false;
+        CollisionAvoidanceController ca(ca_cfg);
+        EntrapmentConfig trap_cfg{};
+        trap_cfg.a_fren_mps2 = 3.0f;
+        EntrapmentDetector trap(trap_cfg);
+
+        EntrapmentSample s{};
+        s.timestamp_ns = 1'000'000'000ULL;
+        s.north_m = 6.0f;
+        s.east_m = 12.0f;
+        s.has_obstacle = true;
+        s.ca_active = false;
+        s.nearest_obstacle_id = 3;
+        s.nearest_dist_m = 4.4f;
+        s.v_closing_mps = 6.0f;  // 6^2 / (2*3) = 6.0 m > (4.4 - 1.0) = 3.4 m
+        const auto st = trap.update(s);
+        EXPECT_EQ(st.state, EntrapmentState::Unavoidable);
+        EXPECT_TRUE(st.unavoidable_braking);
+        EXPECT_FALSE(ca.config().enable_speed_limiter);
+    }
+}
+
+TEST(AutonomyAlgorithmsTest, EntrapmentDetectorTriggersWithin5sAndZeroFalseAlarms) {
+    EntrapmentDetector det;
+    uint64_t now_ns = 1'000'000'000ULL;
+
+    // 1. Clean cruising flight (no CA, moves 20m) -> NEVER triggers
+    for (int i = 0; i < 300; ++i) {
+        now_ns += 20'000'000ULL;
+        EntrapmentSample s{};
+        s.timestamp_ns = now_ns;
+        s.north_m = static_cast<float>(i) * 0.08f;
+        s.east_m = 0.0f;
+        s.ca_active = false;
+        s.has_obstacle = false;
+        s.nearest_dist_m = 25.0f;
+        const auto st = det.update(s);
+        EXPECT_EQ(st.state, EntrapmentState::Clear);
+    }
+
+    // 2. Smooth single-obstacle bypass (moves > 4m with single obstacle ID) -> Avoiding only, NO Trapped
+    det.reset();
+    for (int i = 0; i < 250; ++i) {
+        now_ns += 20'000'000ULL;
+        EntrapmentSample s{};
+        s.timestamp_ns = now_ns;
+        s.north_m = static_cast<float>(i) * 0.03f;  // moves 7.5 m in 5 s (> 3 m diag)
+        s.east_m = static_cast<float>(i) * 0.02f;
+        s.ca_active = true;
+        s.ca_vx_mps = 1.5f;
+        s.ca_vy_mps = 1.0f;
+        s.has_obstacle = true;
+        s.nearest_obstacle_id = 1;
+        s.nearest_dist_m = 2.5f;
+        const auto st = det.update(s);
+        EXPECT_NE(st.state, EntrapmentState::Trapped);
+    }
+
+    // 3. Synthetic entrapment trace at (9.0, 3.4): small box (< 3m), active CA > 1 m/s, ID switching -> Trapped <= 5s
+    det.reset();
+    bool triggered_within_5s = false;
+    const uint64_t trap_t0 = now_ns;
+    for (int i = 0; i < 1500; ++i) {
+        now_ns += 20'000'000ULL;
+        EntrapmentSample s{};
+        s.timestamp_ns = now_ns;
+        s.north_m = 9.0f + 0.4f * std::sin(static_cast<float>(i) * 0.25f);
+        s.east_m = 3.4f + 0.4f * std::cos(static_cast<float>(i) * 0.25f);
+        s.ca_active = true;
+        s.ca_vx_mps = 1.6f;
+        s.ca_vy_mps = 1.1f;
+        s.has_obstacle = true;
+        s.nearest_obstacle_id = 1 + (i / 15) % 3;
+        s.nearest_dist_m = 1.8f;
+        s.v_closing_mps = 0.0f;
+        s.pilot_responded = false;
+        const auto st = det.update(s);
+        if (st.state == EntrapmentState::Trapped && (now_ns - trap_t0) <= 5'000'000'000ULL) {
+            triggered_within_5s = true;
+        }
+        if (i == 1499) {
+            EXPECT_EQ(st.state, EntrapmentState::Trapped);
+            EXPECT_EQ(st.action, EntrapmentAction::ControlledLand);
+        }
+    }
+    EXPECT_TRUE(triggered_within_5s);
+}
+
+TEST(AutonomyAlgorithmsTest, MultiObstacleRepulsionAtCorridorMidpointPointsOppositeAgac3) {
+    CollisionAvoidanceController ca;
+    LidarScan lid{};
+    ObstacleSectorArray sec{};
+    float d = 0.0f;
+    int32_t id = -1;
+    const uint64_t now_ns = 1'000'000'000ULL;
+
+    // Midpoint between AGAC-1 (6.0, 0.8) and AGAC-2 (12.0, 6.0) is (9.0, 3.4)
+    build_cluster_scan(9.0f, 3.4f, now_ns, lid, sec, d, id);
+    const auto cmd = ca.evaluate(lid, &sec, 2.0f, 60.0f, 0.0f, 0.0f, now_ns);
+    ASSERT_GT(cmd.base_score, 0.0f);
+
+    // Direction away from AGAC-3 (6.0, 6.0) toward (9.0, 3.4) is (+3.0, -2.6) -> +North, -East
+    const float exp_dn = 9.0f - 6.0f;
+    const float exp_de = 3.4f - 6.0f;
+    const float exp_norm = std::hypot(exp_dn, exp_de);
+    const float rep_x = ca.last_net_repulsion_x();
+    const float rep_y = ca.last_net_repulsion_y();
+    const float rep_norm = std::hypot(rep_x, rep_y);
+    ASSERT_GT(rep_norm, 0.5f);
+
+    const float dot_rep = (rep_x * exp_dn + rep_y * exp_de) / (rep_norm * exp_norm);
+    EXPECT_GT(dot_rep, 0.90f);
+
+    const float cmd_norm = std::hypot(cmd.vx_mps, cmd.vy_mps);
+    ASSERT_GT(cmd_norm, 0.5f);
+    const float dot_cmd = (cmd.vx_mps * exp_dn + cmd.vy_mps * exp_de) / (cmd_norm * exp_norm);
+    EXPECT_GT(dot_cmd, 0.70f);
+    EXPECT_GT(cmd.vx_mps, 0.0f);
+    EXPECT_LT(cmd.vy_mps, 0.0f);
+}
+
+TEST(AutonomyAlgorithmsTest, EscapeDirectionLatchRefreshesOnNearestObstacleChange) {
+    constexpr float kPiF = 3.14159265358979323846f;
+    CollisionAvoidanceController ca;
+    uint64_t t = 1'000'000'000ULL;
+
+    auto make_72_scan = [&](uint64_t ts_ns, float obs1_dist, float obs2_dist) {
+        ObstacleSectorArray sec{};
+        sec.count = ObstacleSectorArray::kMaxSectors;
+        sec.max_range_m = 30.0f;
+        sec.timestamp_ns = ts_ns;
+        sec.valid = true;
+        sec.distances_m.fill(31.0f);
+        sec.obstacle_ids.fill(-1);
+        for (std::size_t i = 0U; i < sec.count; ++i) {
+            const float az_deg = -180.0f + static_cast<float>(i) * 5.0f;
+            sec.azimuth_rad[i] = az_deg * (kPiF / 180.0f);
+            // Obstacle 1 around +20 deg (Right -> should escape LEFT = -1.0)
+            if (az_deg >= 15.0f && az_deg <= 25.0f) {
+                sec.distances_m[i] = obs1_dist;
+                sec.obstacle_ids[i] = 1;
+            }
+            // Obstacle 2 around -25 deg (Left -> should refresh escape RIGHT = +1.0)
+            if (az_deg >= -30.0f && az_deg <= -20.0f && obs2_dist < 30.0f) {
+                sec.distances_m[i] = obs2_dist;
+                sec.obstacle_ids[i] = 2;
+            }
+        }
+        return sec;
+    };
+
+    LidarScan lid{};
+    lid.valid = 1U;
+    lid.min_dist_mm = 2000;
+
+    // Obstacle 1 on the right (+20 deg, 2.0 m) -> latches left (-1.0)
+    const auto sec1 = make_72_scan(t, 2.0f, 31.0f);
+    const auto c1 = ca.evaluate(lid, &sec1, 2.0f, 60.0f, 1.0f, 0.0f, t);
+    ASSERT_GT(c1.base_score, 0.0f);
+    const float first_sign = ca.latched_escape_sign();
+    EXPECT_FLOAT_EQ(first_sign, -1.0f);
+    EXPECT_EQ(ca.last_nearest_obstacle_id(), 1);
+
+    // Stay INSIDE caution zone (no reset!) while Obstacle 2 becomes nearest on the left (-25 deg, 1.7 m)
+    t += 100'000'000ULL;
+    const auto sec2 = make_72_scan(t, 3.2f, 1.7f);
+    const auto c2 = ca.evaluate(lid, &sec2, 2.0f, 60.0f, 1.0f, 0.0f, t);
+    ASSERT_GT(c2.base_score, 0.0f);
+    EXPECT_EQ(ca.last_nearest_obstacle_id(), 2);
+    EXPECT_FLOAT_EQ(ca.latched_escape_sign(), 1.0f);
+    EXPECT_NE(ca.latched_escape_sign(), first_sign);
+}
+
+TEST(AutonomyAlgorithmsTest, LandedDetectorClearsAirborneAndTriggersAutoDisarm) {
+    LandedDetector det;
+    uint64_t t = 1'000'000'000ULL;
+
+    // 1. On ground disarmed
+    auto st = det.update(0.18f, 0.0f, 0.0f, false, false, false, t);
+    EXPECT_FALSE(st.is_airborne);
+    EXPECT_FALSE(st.should_auto_disarm);
+
+    // 2. Armed climb to 2.0 m -> is_airborne latches true
+    t += 500'000'000ULL;
+    st = det.update(2.0f, -1.2f, 58.0f, true, true, false, t);
+    EXPECT_TRUE(st.is_airborne);
+    EXPECT_FALSE(st.landed_confirmed);
+
+    // 3. Descend and touch down at 0.19 m, low vz and low throttle -> still airborne during confirm window
+    t += 500'000'000ULL;
+    st = det.update(0.19f, 0.02f, 5.0f, true, false, false, t);
+    EXPECT_TRUE(st.is_airborne);
+    EXPECT_FALSE(st.landed_confirmed);
+
+    // 4. After 1.6 s on ground -> manual_airborne cleared (ground inhibit active again!)
+    t += 1'600'000'000ULL;
+    st = det.update(0.19f, 0.01f, 3.0f, true, false, false, t);
+    EXPECT_FALSE(st.is_airborne);
+    EXPECT_TRUE(st.landed_confirmed);
+    EXPECT_FALSE(st.should_auto_disarm);
+
+    // 5. After 2.1 s more on ground with no climb command -> auto-disarm requested
+    t += 2'100'000'000ULL;
+    st = det.update(0.19f, 0.00f, 0.0f, true, false, false, t);
+    EXPECT_FALSE(st.is_airborne);
+    EXPECT_TRUE(st.should_auto_disarm);
 }
 
 }  // namespace

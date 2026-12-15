@@ -198,6 +198,7 @@ add_library(gokay_cpp_core STATIC
     cpp/src/control/flight_core.cpp
     cpp/src/algorithms/autonomous_nav.cpp
     cpp/src/algorithms/collision_avoidance.cpp
+    cpp/src/algorithms/entrapment_detector.cpp
     cpp/src/algorithms/precision_landing.cpp
     cpp/src/algorithms/pilot_override.cpp
     cpp/src/vision/camera_capture.cpp

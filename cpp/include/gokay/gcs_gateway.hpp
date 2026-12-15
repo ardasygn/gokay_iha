@@ -106,6 +106,7 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return sock_fd_ >= 0; }
 
     std::size_t send_telemetry(const GcsTelemetrySnapshot& snap);
+    bool send_status_text(uint8_t severity, std::string_view text);
     std::size_t poll_rx(const GcsCommandHandler& handler,
                         const GcsManualControlHandler& manual_handler = {});
 

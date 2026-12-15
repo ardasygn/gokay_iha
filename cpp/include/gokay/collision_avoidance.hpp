@@ -1,8 +1,11 @@
 #pragma once
 
 #include "gokay/density_filter.hpp"
+#include "gokay/mavlink_v2_wire.h"
 #include "gokay/types.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace gokay {
@@ -16,19 +19,46 @@ struct CollisionAvoidanceConfig {
     float max_escape_speed_mps{3.0f};
     float base_score_min{80.0f};
     float base_score_max{100.0f};
+
+    // Multi-obstacle, corridor-gap & kinematic braking parameters
+    // NOTE: NOT measured in sim or field; calibrate on real hardware bench/flight tests.
+    float vehicle_width_m{1.20f};
+    float a_fren_mps2{3.0f};
+    float speed_limit_horizon_m{12.0f};
+    float escape_latch_refresh_ms{400.0f};
+    float escape_angle_change_deg{35.0f};
+    bool enable_speed_limiter{true};
+    bool enable_vertical_escape{false};  // Default OFF: no upward clearance sensor
 };
 
 /**
- * Core 3 C++20 Dynamic-Priority Collision Avoidance Controller (Issue #10).
- * Uses OBSTACLE_DISTANCE / LidarScan obstacle vector (obs_x_mm, obs_y_mm, min_dist_mm)
- * with latched lateral escape direction, 1.0 m hard stop/retreat boundary, ground inhibit,
- * dynamic priority ramp 80 -> 100, and braking_damping_factor 1.0 -> 0.0.
- *
- * Braking vs retreat contract (coordinated with CommandArbiter):
- * - braking_damping_factor damps competing forward-motion sources (Nav/Pilot/Landing).
- * - Inside stop_distance_m, braking_damping_factor = 0.0 fully cancels competing forward
- *   commands while CommandArbiter preserves CA's own bounded retreat vector (clamped to
- *   max_escape_speed_mps) so the vehicle actively retreats instead of freezing at 0 m/s.
+ * Fixed-size, zero-heap multi-sector obstacle scan (body FRD frame: 0 rad = +X fwd, +pi/2 = +Y right).
+ * Sectors with distance_m <= 0 or distance_m >= max_range_m are treated as clear.
+ */
+struct ObstacleSectorArray {
+    static constexpr std::size_t kMaxSectors = 72U;
+
+    std::array<float, kMaxSectors> distances_m{};
+    std::array<float, kMaxSectors> azimuth_rad{};
+    std::array<int32_t, kMaxSectors> obstacle_ids{};
+    float max_range_m{40.0f};
+    std::size_t count{0U};
+    uint64_t timestamp_ns{0ULL};
+    bool valid{false};
+};
+
+[[nodiscard]] ObstacleSectorArray obstacle_sectors_from_mavlink(
+    const gokay_mav_obstacle_distance_t& msg,
+    uint64_t now_ns) noexcept;
+
+/**
+ * Core 3 C++20 Dynamic-Priority Collision Avoidance Controller (Issue #10 + Multi-Obstacle Fix).
+ * - Uses multi-obstacle weighted repulsion sum across ObstacleSectorArray when available,
+ *   preserving backward compatibility with single-vector LidarScan when sectors == nullptr.
+ * - Dynamically refreshes escape latch on nearest obstacle ID change, angle shift, or period,
+ *   selecting the widest passable corridor gap (>= vehicle_width_m + 2 * stop_distance_m).
+ * - Enforces physical closing-speed envelope v_max = sqrt(2 * a_fren * max(0, d - d_stop)).
+ * - Zero heap allocations, noexcept.
  */
 class CollisionAvoidanceController {
 public:
@@ -43,13 +73,43 @@ public:
                                             float current_vy_mps,
                                             uint64_t now_ns) noexcept;
 
+    [[nodiscard]] AlgorithmCommand evaluate(const LidarScan& scan,
+                                            const ObstacleSectorArray* sectors,
+                                            float altitude_agl_m,
+                                            float throttle_pct,
+                                            float current_vx_mps,
+                                            float current_vy_mps,
+                                            uint64_t now_ns) noexcept;
+
+    [[nodiscard]] float max_closing_speed_mps(float dist_m) const noexcept;
+
+    void limit_velocity_toward_obstacles(float& vx_mps,
+                                         float& vy_mps,
+                                         const LidarScan& scan,
+                                         const ObstacleSectorArray* sectors = nullptr) const noexcept;
+
     [[nodiscard]] bool is_engaged() const noexcept { return engaged_; }
     [[nodiscard]] float latched_escape_sign() const noexcept { return latched_escape_sign_; }
+    [[nodiscard]] float last_net_repulsion_x() const noexcept { return last_net_rep_x_; }
+    [[nodiscard]] float last_net_repulsion_y() const noexcept { return last_net_rep_y_; }
+    [[nodiscard]] bool last_gap_valid() const noexcept { return last_gap_valid_; }
+    [[nodiscard]] float last_gap_dir_x() const noexcept { return last_gap_vx_; }
+    [[nodiscard]] float last_gap_dir_y() const noexcept { return last_gap_vy_; }
+    [[nodiscard]] int32_t last_nearest_obstacle_id() const noexcept { return latched_obs_id_; }
+    [[nodiscard]] const CollisionAvoidanceConfig& config() const noexcept { return cfg_; }
 
 private:
     CollisionAvoidanceConfig cfg_{};
     bool engaged_{false};
     float latched_escape_sign_{0.0f};
+    int32_t latched_obs_id_{-1};
+    float latched_obs_az_rad_{0.0f};
+    uint64_t latch_ts_ns_{0ULL};
+    float last_net_rep_x_{0.0f};
+    float last_net_rep_y_{0.0f};
+    bool last_gap_valid_{false};
+    float last_gap_vx_{0.0f};
+    float last_gap_vy_{0.0f};
 };
 
 }  // namespace gokay
