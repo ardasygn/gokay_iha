@@ -42,6 +42,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <termios.h>
 #include <unistd.h>
 #include <vector>
@@ -625,7 +626,19 @@ int main(int argc, char** argv) {
     RawTerminalGuard raw_tty(interactive_tty);
 
     double prev_alt_obs = 0.0;
+    double prev_n_obs = 0.0;
+    double prev_e_obs = 0.0;
+    double est_vx_body = 0.0;
+    double est_vy_body = 0.0;
     uint64_t prev_alt_ns = start_wall_ns;
+    auto ca_approach_vel = [&](float cmd_vx, float cmd_vy) noexcept -> std::pair<float, float> {
+        const float obs_spd = static_cast<float>(std::hypot(est_vx_body, est_vy_body));
+        const float cmd_spd = std::hypot(cmd_vx, cmd_vy);
+        if (obs_spd >= cmd_spd) {
+            return {static_cast<float>(est_vx_body), static_cast<float>(est_vy_body)};
+        }
+        return {cmd_vx, cmd_vy};
+    };
     uint64_t last_cmd_action_ns = 0ULL;
     uint64_t last_liftoff_ns = 0ULL;
     uint64_t manual_takeoff_start_ns = 0ULL;
@@ -755,7 +768,19 @@ int main(int argc, char** argv) {
 
         const double dt_alt = std::max(0.02, static_cast<double>(now_ns - prev_alt_ns) / 1e9);
         const double est_vz_ned = -(uav_alt_obs - prev_alt_obs) / dt_alt;
+        const double raw_vn = (uav_n_obs - prev_n_obs) / dt_alt;
+        const double raw_ve = (uav_e_obs - prev_e_obs) / dt_alt;
+        if (std::hypot(raw_vn, raw_ve) <= 15.0) {
+            const double c_y = std::cos(uav_yaw_obs);
+            const double s_y = std::sin(uav_yaw_obs);
+            const double raw_vx_body = raw_vn * c_y + raw_ve * s_y;
+            const double raw_vy_body = -raw_vn * s_y + raw_ve * c_y;
+            est_vx_body = 0.65 * est_vx_body + 0.35 * raw_vx_body;
+            est_vy_body = 0.65 * est_vy_body + 0.35 * raw_vy_body;
+        }
         prev_alt_obs = uav_alt_obs;
+        prev_n_obs = uav_n_obs;
+        prev_e_obs = uav_e_obs;
         prev_alt_ns = now_ns;
         ++seq_ctr;
 
@@ -1423,14 +1448,15 @@ int main(int argc, char** argv) {
                         : (static_cast<float>(mot.throttle_cpct) / 100.0f);
                 const float cur_vx = core->last_step_result().final_cmd.vx_mps;
                 const float cur_vy = core->last_step_result().final_cmd.vy_mps;
+                const auto [ca_vx, ca_vy] = ca_approach_vel(cur_vx, cur_vy);
 
                 AlgorithmCommand col_cmd = collision_avoid.evaluate(
                     lid,
                     tree_sectors.valid ? &tree_sectors : nullptr,
                     eff_alt,
                     eff_thr,
-                    cur_vx,
-                    cur_vy,
+                    ca_vx,
+                    ca_vy,
                     now_ns);
 
                 AlgorithmCommand pilot_cmd = pilot_override.evaluate(now_ns);
@@ -1519,7 +1545,8 @@ int main(int argc, char** argv) {
 
                 if (col_cmd.base_score > 0.0f) {
                     const bool critical_zone =
-                        nearest_tree_dist_m <= (static_cast<double>(ca_cfg.stop_distance_m) + 0.25);
+                        nearest_tree_dist_m <=
+                        (static_cast<double>(collision_avoid.last_effective_stop_m()) + 0.25);
                     col_cmd.vz_mps = pilot_cmd.vz_mps;
                     if (critical_zone || entrapment_st.action == EntrapmentAction::AutoEscapeGap) {
                         col_cmd.braking_damping_factor = 0.0f;
@@ -1587,6 +1614,23 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
             }
 
+            // Evaluate 3D Tree Collision Avoidance FIRST using observed body velocity so
+            // last_effective_stop_m() updates before speed-limiting pcmd/ncmd/lcmd.
+            const auto [auto_ca_vx, auto_ca_vy] = ca_approach_vel(
+                core->last_step_result().final_cmd.vx_mps,
+                core->last_step_result().final_cmd.vy_mps);
+            const auto col_cmd = collision_avoid.evaluate(
+                lid,
+                tree_sectors.valid ? &tree_sectors : nullptr,
+                static_cast<float>(uav_alt_obs),
+                static_cast<float>(mot.throttle_cpct) / 100.0f,
+                auto_ca_vx,
+                auto_ca_vy,
+                now_ns);
+            if (col_cmd.base_score > 0.0f) {
+                core->submit_raw_command(col_cmd, now_ns);
+            }
+
             if (gcs_override_now) {
                 override_resume_ms_obs = pilot_override.remaining_timeout_ms(now_ns);
                 auto pcmd = pilot_override.evaluate(now_ns);
@@ -1595,19 +1639,6 @@ int main(int argc, char** argv) {
                 core->submit_raw_command(pcmd, now_ns);
             } else {
                 override_resume_ms_obs = 0ULL;
-            }
-
-            // Submit 3D Tree Collision Avoidance (dynamic score 85 -> 150) using multi-obstacle sectors
-            const auto col_cmd = collision_avoid.evaluate(
-                lid,
-                tree_sectors.valid ? &tree_sectors : nullptr,
-                static_cast<float>(uav_alt_obs),
-                static_cast<float>(mot.throttle_cpct) / 100.0f,
-                core->last_step_result().final_cmd.vx_mps,
-                core->last_step_result().final_cmd.vy_mps,
-                now_ns);
-            if (col_cmd.base_score > 0.0f) {
-                core->submit_raw_command(col_cmd, now_ns);
             }
 
             bool req_act = false;

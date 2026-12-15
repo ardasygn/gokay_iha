@@ -10,6 +10,12 @@
 
 namespace gokay {
 
+enum class ThreatSpeedTier : uint8_t {
+    Low = 0,
+    Medium = 1,
+    High = 2
+};
+
 struct CollisionAvoidanceConfig {
     float stop_distance_m{1.0f};
     float caution_distance_m{4.0f};
@@ -29,6 +35,19 @@ struct CollisionAvoidanceConfig {
     float escape_angle_change_deg{35.0f};
     bool enable_speed_limiter{true};
     bool enable_vertical_escape{false};  // Default OFF: no upward clearance sensor
+
+    // Speed-adaptive threat envelope (1x Low / 2x Medium / 3x High) & low-speed gentle repulsion.
+    // NOTE: Initial defaults, NOT measured or calibrated in Gazebo SITL or real field flight.
+    bool enable_speed_scaled_envelope{true};
+    float medium_speed_threshold_mps{2.0f};
+    float high_speed_threshold_mps{4.5f};
+    float speed_tier_hysteresis_mps{0.35f};
+    float speed_tier_decay_mps2{2.0f};
+    float low_speed_dist_scale{1.0f};
+    float medium_speed_dist_scale{2.0f};
+    float high_speed_dist_scale{3.0f};
+    float low_speed_caution_escape_max_mps{0.85f};
+    float low_speed_stop_escape_max_mps{1.15f};
 };
 
 /**
@@ -82,6 +101,7 @@ public:
                                             uint64_t now_ns) noexcept;
 
     [[nodiscard]] float max_closing_speed_mps(float dist_m) const noexcept;
+    [[nodiscard]] float max_closing_speed_mps(float dist_m, float stop_dist_m) const noexcept;
 
     void limit_velocity_toward_obstacles(float& vx_mps,
                                          float& vy_mps,
@@ -96,9 +116,15 @@ public:
     [[nodiscard]] float last_gap_dir_x() const noexcept { return last_gap_vx_; }
     [[nodiscard]] float last_gap_dir_y() const noexcept { return last_gap_vy_; }
     [[nodiscard]] int32_t last_nearest_obstacle_id() const noexcept { return latched_obs_id_; }
+    [[nodiscard]] ThreatSpeedTier active_speed_tier() const noexcept { return active_speed_tier_; }
+    [[nodiscard]] float last_effective_stop_m() const noexcept { return last_effective_stop_m_; }
+    [[nodiscard]] float last_effective_caution_m() const noexcept { return last_effective_caution_m_; }
+    [[nodiscard]] float last_approach_speed_mps() const noexcept { return tracked_approach_speed_mps_; }
     [[nodiscard]] const CollisionAvoidanceConfig& config() const noexcept { return cfg_; }
 
 private:
+    void clear_engagement_latch() noexcept;
+
     CollisionAvoidanceConfig cfg_{};
     bool engaged_{false};
     float latched_escape_sign_{0.0f};
@@ -110,6 +136,11 @@ private:
     bool last_gap_valid_{false};
     float last_gap_vx_{0.0f};
     float last_gap_vy_{0.0f};
+    ThreatSpeedTier active_speed_tier_{ThreatSpeedTier::Low};
+    float tracked_approach_speed_mps_{0.0f};
+    uint64_t last_eval_ts_ns_{0ULL};
+    float last_effective_stop_m_{1.0f};
+    float last_effective_caution_m_{4.0f};
 };
 
 }  // namespace gokay

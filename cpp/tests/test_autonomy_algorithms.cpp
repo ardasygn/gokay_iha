@@ -801,5 +801,247 @@ TEST(AutonomyAlgorithmsTest, LandedDetectorClearsAirborneAndTriggersAutoDisarm) 
     EXPECT_TRUE(st.should_auto_disarm);
 }
 
+TEST(AutonomyAlgorithmsTest, SpeedAdaptiveThreatDistanceScaling1x2x3x) {
+    constexpr float kPiF = 3.14159265358979323846f;
+    auto make_front_scan = [](float dist_m, uint64_t ts_ns) {
+        LidarScan s{};
+        s.timestamp_ns = ts_ns;
+        s.valid = 1U;
+        s.min_dist_mm = static_cast<int32_t>(dist_m * 1000.0f);
+        s.obs_x_mm = s.min_dist_mm;
+        s.obs_y_mm = 0;
+        return s;
+    };
+
+    const uint64_t t0 = 1'000'000'000ULL;
+
+    // 1. Low speed (1.0 m/s): 1x envelope (caution = 4.0 m, stop = 1.0 m)
+    {
+        CollisionAvoidanceController ca;
+        const auto far_cmd = ca.evaluate(make_front_scan(5.0f, t0), 4.0f, 60.0f, 1.0f, 0.0f, t0);
+        EXPECT_EQ(far_cmd.base_score, 0.0f);
+        EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::Low);
+        EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 4.0f);
+        EXPECT_FLOAT_EQ(ca.last_effective_stop_m(), 1.0f);
+
+        const auto near_cmd =
+            ca.evaluate(make_front_scan(3.5f, t0 + 50'000'000ULL), 4.0f, 60.0f, 1.0f, 0.0f, t0 + 50'000'000ULL);
+        EXPECT_GT(near_cmd.base_score, 0.0f);
+        EXPECT_LT(near_cmd.vx_mps, 0.0f);
+        EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::Low);
+    }
+
+    // 2. Medium speed (3.0 m/s): 2x envelope (caution = 8.0 m, stop = 2.0 m)
+    {
+        CollisionAvoidanceController ca;
+        const auto far_cmd = ca.evaluate(make_front_scan(8.5f, t0), 4.0f, 60.0f, 3.0f, 0.0f, t0);
+        EXPECT_EQ(far_cmd.base_score, 0.0f);
+        EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::Medium);
+        EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 8.0f);
+        EXPECT_FLOAT_EQ(ca.last_effective_stop_m(), 2.0f);
+
+        const auto caution_cmd =
+            ca.evaluate(make_front_scan(7.5f, t0 + 50'000'000ULL), 4.0f, 60.0f, 3.0f, 0.0f, t0 + 50'000'000ULL);
+        EXPECT_GT(caution_cmd.base_score, 0.0f);
+        EXPECT_LT(caution_cmd.braking_damping_factor, 1.0f);
+        EXPECT_LT(caution_cmd.vx_mps, 0.0f);
+
+        const auto stop_cmd =
+            ca.evaluate(make_front_scan(2.0f, t0 + 100'000'000ULL), 4.0f, 60.0f, 3.0f, 0.0f, t0 + 100'000'000ULL);
+        EXPECT_FLOAT_EQ(stop_cmd.braking_damping_factor, 0.0f);
+        EXPECT_LT(stop_cmd.vx_mps, -1.0f);
+    }
+
+    // 3. High speed (5.5 m/s): 3x envelope (caution = 12.0 m, stop = 3.0 m)
+    {
+        CollisionAvoidanceController ca;
+        const auto far_cmd = ca.evaluate(make_front_scan(12.5f, t0), 4.0f, 60.0f, 5.5f, 0.0f, t0);
+        EXPECT_EQ(far_cmd.base_score, 0.0f);
+        EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::High);
+        EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 12.0f);
+        EXPECT_FLOAT_EQ(ca.last_effective_stop_m(), 3.0f);
+
+        const auto caution_cmd =
+            ca.evaluate(make_front_scan(11.5f, t0 + 50'000'000ULL), 4.0f, 60.0f, 5.5f, 0.0f, t0 + 50'000'000ULL);
+        EXPECT_GT(caution_cmd.base_score, 0.0f);
+        EXPECT_LT(caution_cmd.vx_mps, 0.0f);
+
+        const auto stop_cmd =
+            ca.evaluate(make_front_scan(3.0f, t0 + 100'000'000ULL), 4.0f, 60.0f, 5.5f, 0.0f, t0 + 100'000'000ULL);
+        EXPECT_FLOAT_EQ(stop_cmd.braking_damping_factor, 0.0f);
+        EXPECT_LT(stop_cmd.vx_mps, -1.5f);
+    }
+
+    // 4. Receding at high speed (-5.5 m/s) away from obstacle at 10 m -> stays Low & unengaged
+    {
+        CollisionAvoidanceController ca;
+        const auto rec_cmd = ca.evaluate(make_front_scan(10.0f, t0), 4.0f, 60.0f, -5.5f, 0.0f, t0);
+        EXPECT_EQ(rec_cmd.base_score, 0.0f);
+        EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::Low);
+        EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 4.0f);
+    }
+
+    // 5. Multi-sector lateral-vs-forward closing detection:
+    //    Front obstacle at 9.5 m (0 deg) + closer lateral obstacle at 5.0 m (+90 deg).
+    //    Flying forward (vx = 5.5) detects threat at 9.5 m via 3x scaling; flying vy = -5.5 (away from +90) stays Low.
+    {
+        ObstacleSectorArray sec{};
+        sec.count = ObstacleSectorArray::kMaxSectors;
+        sec.max_range_m = 30.0f;
+        sec.timestamp_ns = t0;
+        sec.valid = true;
+        sec.distances_m.fill(31.0f);
+        sec.obstacle_ids.fill(-1);
+        for (std::size_t i = 0U; i < sec.count; ++i) {
+            const float az_deg = -180.0f + static_cast<float>(i) * 5.0f;
+            sec.azimuth_rad[i] = az_deg * (kPiF / 180.0f);
+            if (std::abs(az_deg) <= 5.0f) {
+                sec.distances_m[i] = 9.5f;
+                sec.obstacle_ids[i] = 1;
+            }
+            if (az_deg >= 85.0f && az_deg <= 95.0f) {
+                sec.distances_m[i] = 5.0f;
+                sec.obstacle_ids[i] = 2;
+            }
+        }
+        const auto dummy_lid = make_front_scan(5.0f, t0);
+
+        CollisionAvoidanceController ca_fwd;
+        const auto cmd_fwd = ca_fwd.evaluate(dummy_lid, &sec, 4.0f, 60.0f, 5.5f, 0.0f, t0);
+        EXPECT_EQ(ca_fwd.active_speed_tier(), ThreatSpeedTier::High);
+        EXPECT_GT(cmd_fwd.base_score, 0.0f);
+
+        CollisionAvoidanceController ca_away;
+        const auto cmd_away = ca_away.evaluate(dummy_lid, &sec, 4.0f, 60.0f, 0.0f, -5.5f, t0);
+        EXPECT_EQ(ca_away.active_speed_tier(), ThreatSpeedTier::Low);
+        EXPECT_EQ(cmd_away.base_score, 0.0f);
+    }
+}
+
+TEST(AutonomyAlgorithmsTest, LowSpeedGentleRepulsionPreventsTreeEntryWithoutHarshKick) {
+    CollisionAvoidanceConfig cfg{};
+    CollisionAvoidanceController ca_low(cfg);
+    CollisionAvoidanceController ca_high(cfg);
+
+    auto make_front_scan = [](float dist_m, uint64_t ts_ns) {
+        LidarScan s{};
+        s.timestamp_ns = ts_ns;
+        s.valid = 1U;
+        s.min_dist_mm = static_cast<int32_t>(dist_m * 1000.0f);
+        s.obs_x_mm = s.min_dist_mm;
+        s.obs_y_mm = 0;
+        return s;
+    };
+
+    const uint64_t t = 2'000'000'000ULL;
+    // Caution zone comparison: Low speed (0.8 m/s) at 3.0 m vs High speed (5.5 m/s) at 3.0 m
+    const auto low_caution = ca_low.evaluate(make_front_scan(3.0f, t), 3.0f, 55.0f, 0.8f, 0.0f, t);
+    const auto high_caution = ca_high.evaluate(make_front_scan(3.0f, t), 3.0f, 55.0f, 5.5f, 0.0f, t);
+    ASSERT_GT(low_caution.base_score, 0.0f);
+    ASSERT_GT(high_caution.base_score, 0.0f);
+    const float low_caut_spd = std::hypot(low_caution.vx_mps, low_caution.vy_mps);
+    const float high_caut_spd = std::hypot(high_caution.vx_mps, high_caution.vy_mps);
+    EXPECT_LE(low_caut_spd, cfg.low_speed_caution_escape_max_mps + 1e-4f);
+    EXPECT_LT(low_caut_spd, high_caut_spd);
+
+    // Stop boundary comparison: Low speed (0.8 m/s) at 1.0 m vs High speed (5.5 m/s)
+    const auto low_stop =
+        ca_low.evaluate(make_front_scan(1.0f, t + 50'000'000ULL), 3.0f, 55.0f, 0.8f, 0.0f, t + 50'000'000ULL);
+    const auto high_stop =
+        ca_high.evaluate(make_front_scan(1.0f, t + 50'000'000ULL), 3.0f, 55.0f, 5.5f, 0.0f, t + 50'000'000ULL);
+    const float low_stop_spd = std::hypot(low_stop.vx_mps, low_stop.vy_mps);
+    const float high_stop_spd = std::hypot(high_stop.vx_mps, high_stop.vy_mps);
+    EXPECT_LE(low_stop_spd, cfg.low_speed_stop_escape_max_mps + 1e-4f);
+    EXPECT_LT(low_stop_spd, high_stop_spd);
+
+    // Closed-loop 1.0 m/s approach toward obstacle at 4.5 m: never enters stop_distance_m and never kicks harshly
+    ca_low.reset();
+    CommandArbiter arbiter(200'000'000ULL, MissionPhase::CruiseToTarget);
+    float pos_n = 0.0f;
+    float vx = 1.0f;
+    float vy = 0.0f;
+    const float tree_n = 4.5f;
+    const float dt = 0.02f;
+    float min_dist = 999.0f;
+    float max_backward_kick = 0.0f;
+    uint64_t now_ns = 3'000'000'000ULL;
+
+    for (int step = 0; step < 300; ++step) {
+        now_ns += 20'000'000ULL;
+        const float dist = std::max(0.05f, tree_n - pos_n);
+        min_dist = std::min(min_dist, dist);
+        const auto lid = make_front_scan(dist, now_ns);
+
+        const auto ca_cmd = ca_low.evaluate(lid, 3.0f, 55.0f, vx, vy, now_ns);
+        float pvx = 1.0f;
+        float pvy = 0.0f;
+        ca_low.limit_velocity_toward_obstacles(pvx, pvy, lid, nullptr);
+
+        AlgorithmCommand pilot_cmd{};
+        pilot_cmd.timestamp_ns = now_ns;
+        pilot_cmd.source = AlgorithmSourceId::PilotOverride;
+        pilot_cmd.base_score = 65.0f;
+        pilot_cmd.dynamic_multiplier = 1.0f;
+        pilot_cmd.braking_damping_factor = 1.0f;
+        pilot_cmd.vx_mps = pvx;
+        pilot_cmd.vy_mps = pvy;
+
+        arbiter.clear_inputs();
+        if (ca_cmd.base_score > 0.0f) {
+            arbiter.submit_filtered(ca_cmd);
+        }
+        arbiter.submit_filtered(pilot_cmd);
+        const auto res = arbiter.evaluate(now_ns);
+        vx = res.cmd.vx_mps;
+        vy = res.cmd.vy_mps;
+        if (vx < 0.0f) {
+            max_backward_kick = std::max(max_backward_kick, -vx);
+        }
+        pos_n += vx * dt;
+    }
+    EXPECT_GE(min_dist, cfg.stop_distance_m - 0.05f);
+    EXPECT_LE(max_backward_kick, cfg.low_speed_stop_escape_max_mps + 0.10f);
+}
+
+TEST(AutonomyAlgorithmsTest, SpeedTierHysteresisPreventsChatteringDuringBraking) {
+    CollisionAvoidanceConfig cfg{};
+    CollisionAvoidanceController ca(cfg);
+    uint64_t t = 5'000'000'000ULL;
+
+    LidarScan obs{};
+    obs.timestamp_ns = t;
+    obs.valid = 1U;
+    obs.min_dist_mm = 10'000;
+    obs.obs_x_mm = 10'000;
+    obs.obs_y_mm = 0;
+
+    // 1. Approaching at 5.5 m/s at 10.0 m -> immediately enters High (3x -> 12 m caution, 3 m stop)
+    const auto c_high = ca.evaluate(obs, 4.0f, 60.0f, 5.5f, 0.0f, t);
+    EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::High);
+    EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 12.0f);
+    EXPECT_FLOAT_EQ(ca.last_effective_stop_m(), 3.0f);
+    EXPECT_GT(c_high.base_score, 0.0f);
+
+    // 2. Decelerating to 4.3 m/s (above high_dn = 4.5 - 0.35 = 4.15 m/s) -> stays High without chattering
+    t += 50'000'000ULL;
+    obs.timestamp_ns = t;
+    const auto c_hold = ca.evaluate(obs, 4.0f, 60.0f, 4.3f, 0.0f, t);
+    EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::High);
+    EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 12.0f);
+    EXPECT_GT(c_hold.base_score, 0.0f);
+
+    // 3. Holding hover (0 m/s) for 3.0 s decays tracked speed smoothly back to Low (1x -> 4 m / 1 m)
+    AlgorithmCommand last_hover{};
+    for (int i = 0; i < 60; ++i) {
+        t += 50'000'000ULL;
+        obs.timestamp_ns = t;
+        last_hover = ca.evaluate(obs, 4.0f, 60.0f, 0.0f, 0.0f, t);
+    }
+    EXPECT_EQ(ca.active_speed_tier(), ThreatSpeedTier::Low);
+    EXPECT_FLOAT_EQ(ca.last_effective_caution_m(), 4.0f);
+    EXPECT_FLOAT_EQ(ca.last_effective_stop_m(), 1.0f);
+    EXPECT_EQ(last_hover.base_score, 0.0f);
+}
+
 }  // namespace
 }  // namespace gokay
