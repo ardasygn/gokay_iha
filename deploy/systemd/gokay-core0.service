@@ -4,7 +4,9 @@ After=gokay-preinit.service network-online.target
 Wants=network-online.target
 PartOf=gokay.target
 
+
 [Service]
+StateDirectory=gokay 
 Type=simple
 ExecStart=/opt/gokay/bin/gokay_core0_services
 CPUAffinity=0
