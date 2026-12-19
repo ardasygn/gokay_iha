@@ -3,6 +3,7 @@ Description=GOKAY UAV C++20 Real-Time Flight Core & MAVLink Loop (Core 3 FIFO 60
 After=gokay-safetyd.service
 Requires=gokay-safetyd.service
 PartOf=gokay.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -11,7 +12,8 @@ CPUAffinity=3
 CPUSchedulingPolicy=fifo
 CPUSchedulingPriority=60
 LimitMEMLOCK=infinity
-Restart=on-failure
+Restart=always 
+#on-failure
 RestartSec=500ms
 
 [Install]
