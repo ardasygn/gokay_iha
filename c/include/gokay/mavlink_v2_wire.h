@@ -66,8 +66,21 @@ extern "C" {
 #define GOKAY_COPTER_MODE_RTL          6U
 #define GOKAY_COPTER_MODE_LAND         9U
 
-/* Velocity + yaw-rate typemask for SET_POSITION_TARGET_LOCAL_NED */
-#define GOKAY_MAV_TYPEMASK_VEL_YAWRATE 0x07C7U
+/* Standard MAV_RESULT values for COMMAND_ACK */
+#define GOKAY_MAV_RESULT_ACCEPTED             0U
+#define GOKAY_MAV_RESULT_TEMPORARILY_REJECTED 1U
+#define GOKAY_MAV_RESULT_DENIED               2U
+#define GOKAY_MAV_RESULT_UNSUPPORTED          3U
+#define GOKAY_MAV_RESULT_FAILED               4U
+#define GOKAY_MAV_RESULT_IN_PROGRESS          5U
+#define GOKAY_MAV_RESULT_CANCELLED            6U
+
+/* Velocity + yaw-rate typemask for SET_POSITION_TARGET_LOCAL_NED:
+ * ignore X/Y/Z pos (0x0007) | ignore AX/AY/AZ (0x01C0) | ignore YAW (0x0400) = 0x05C7.
+ * Bit 9 (FORCE_SET = 0x0200) MUST remain 0 so ArduPilot accepts velocity targets.
+ */
+#define GOKAY_MAV_TYPEMASK_FORCE_SET   0x0200U
+#define GOKAY_MAV_TYPEMASK_VEL_YAWRATE 0x05C7U
 
 typedef struct {
     uint32_t msgid;
@@ -331,6 +344,16 @@ size_t gokay_mavlink_encode_command_long(uint8_t* out_buf,
                                          uint8_t confirmation,
                                          float p1, float p2, float p3, float p4,
                                          float p5, float p6, float p7);
+
+size_t gokay_mavlink_encode_do_set_mode(uint8_t* out_buf,
+                                        size_t buf_cap,
+                                        uint8_t sysid,
+                                        uint8_t compid,
+                                        uint8_t seq,
+                                        uint8_t target_sys,
+                                        uint8_t target_comp,
+                                        uint8_t confirmation,
+                                        uint32_t custom_mode);
 
 size_t gokay_mavlink_encode_loiter_unlim(uint8_t* out_buf,
                                          size_t buf_cap,

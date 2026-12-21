@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#ifdef __unix__
+#include <sys/mman.h>
+#endif
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -29,6 +32,11 @@ TEST(ShmBusTest, ChannelNamesAndMemoryLockNonFatal) {
 
     const gokay::MemoryLockResult lock_res = gokay::lock_memory_and_prefault(65536U);
     EXPECT_TRUE(lock_res.stack_prefaulted);
+#ifdef __unix__
+    // Unlock pages after testing so MCL_FUTURE does not exhaust tight CI
+    // RLIMIT_MEMLOCK budgets when subsequent tests spawn worker threads.
+    (void)::munlockall();
+#endif
 }
 
 TEST(ShmBusTest, TripleBufferMultiThreadedStressZeroTornReads) {

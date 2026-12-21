@@ -54,6 +54,36 @@ struct BridgeOpticalFlowTelemetry {
     uint64_t timestamp_ns{0ULL};
 };
 
+struct BridgeCommandAck {
+    bool valid{false};
+    uint16_t command{0U};
+    uint8_t result{0U};
+    uint8_t progress{0U};
+    int32_t result_param2{0};
+    uint64_t timestamp_ns{0ULL};
+    uint64_t ack_count{0ULL};
+};
+
+struct PendingCommandStatus {
+    bool active{false};
+    bool acked{false};
+    bool rejected{false};
+    uint16_t command{0U};
+    uint8_t attempts{0U};
+    uint8_t last_ack_result{0U};
+    uint64_t last_tx_ns{0ULL};
+    uint64_t last_ack_ns{0ULL};
+    uint32_t expected_custom_mode{0U};
+    bool has_expected_custom_mode{false};
+    float p1{0.0f};
+    float p2{0.0f};
+    float p3{0.0f};
+    float p4{0.0f};
+    float p5{0.0f};
+    float p6{0.0f};
+    float p7{0.0f};
+};
+
 struct BridgeShmConfig {
     std::string shm_final_cmd{std::string(config::kShmFinalFlightCmd)};
     std::string shm_emg_override{std::string(config::kShmEmergencyOverride)};
@@ -74,8 +104,10 @@ struct MavlinkBridgeConfig {
     uint8_t actuator_servo_channel{9U};
     uint16_t actuator_pwm_locked{1100U};
     uint16_t actuator_pwm_open{1900U};
-    uint64_t cmd_timeout_ns{200'000'000ULL};      // 200 ms self-failsafe
+    uint64_t cmd_timeout_ns{200'000'000ULL};            // 200 ms self-failsafe
     uint64_t heartbeat_timeout_ns{1'000'000'000ULL};
+    uint64_t command_retry_interval_ns{200'000'000ULL}; // 200 ms COMMAND_LONG retry
+    uint8_t command_max_attempts{5U};                   // bounded max 5 attempts (confirmation 0..4)
 };
 
 /** Applies Core 3 SCHED_FIFO priority = 65 and mlockall (non-fatal if unprivileged). */
@@ -159,10 +191,15 @@ public:
     /** Outbound MAVLink v2 commands */
     bool send_heartbeat(uint64_t now_ns = 0ULL);
     bool send_timesync_ping(int64_t tc1_ns = 0);
-    bool send_set_mode(uint32_t custom_mode);
-    bool send_arm(bool arm_motors = true, bool force_magic = false);
+    bool send_set_mode(uint32_t custom_mode, uint64_t now_ns = 0ULL);
+    bool send_do_set_mode(uint32_t custom_mode,
+                          uint8_t confirmation = 0U,
+                          uint64_t now_ns = 0ULL);
+    bool send_arm(bool arm_motors = true,
+                  bool force_magic = false,
+                  uint64_t now_ns = 0ULL);
     bool send_takeoff(float altitude_m);
-    bool send_land();
+    bool send_land(uint64_t now_ns = 0ULL);
     bool send_message_interval(uint32_t msg_id, float interval_us);
     bool send_velocity_body_ned(uint32_t time_boot_ms,
                                 float vx_mps,
@@ -170,7 +207,7 @@ public:
                                 float vz_mps,
                                 float yaw_rate_dps);
     bool send_actuator_pwm_if_changed(uint16_t pwm_us);
-    bool send_loiter_unlim();
+    bool send_loiter_unlim(uint8_t confirmation = 0U);
     bool send_obstacle_distance(std::span<const ObstacleSectorInput> sectors,
                                 uint64_t time_usec,
                                 uint16_t min_distance_cm = 20U,
@@ -198,6 +235,30 @@ public:
     [[nodiscard]] bool self_failsafe_active() const noexcept { return self_failsafe_active_; }
     [[nodiscard]] bool emergency_override_active() const noexcept {
         return emergency_override_active_;
+    }
+    [[nodiscard]] const BridgeCommandAck& last_command_ack() const noexcept {
+        return last_command_ack_;
+    }
+    [[nodiscard]] bool emergency_loiter_pending() const noexcept {
+        return emergency_loiter_pending_;
+    }
+    [[nodiscard]] bool emergency_loiter_acked() const noexcept {
+        return emergency_loiter_acked_;
+    }
+    [[nodiscard]] bool emergency_loiter_confirmed() const noexcept {
+        return emergency_loiter_confirmed_;
+    }
+    [[nodiscard]] bool emergency_loiter_rejected() const noexcept {
+        return emergency_loiter_rejected_;
+    }
+    [[nodiscard]] uint8_t emergency_loiter_attempts() const noexcept {
+        return emergency_loiter_attempts_;
+    }
+    [[nodiscard]] uint8_t emergency_loiter_last_ack_result() const noexcept {
+        return emergency_loiter_last_ack_result_;
+    }
+    [[nodiscard]] const PendingCommandStatus& pending_command_status() const noexcept {
+        return pending_cmd_;
     }
 
     [[nodiscard]] uint64_t tx_packet_count() const noexcept { return tx_seq_; }
@@ -237,6 +298,11 @@ public:
 private:
     int write_transport(const uint8_t* data, std::size_t len) noexcept;
     void handle_decoded_message(const gokay_mavlink_msg_t& msg, uint64_t now_ns);
+    void handle_command_ack(const gokay_mav_command_ack_t& ack, uint64_t now_ns) noexcept;
+    bool send_do_set_mode_raw(uint32_t custom_mode, uint8_t confirmation);
+    void trigger_or_retry_emergency_loiter(uint64_t now_ns);
+    void reset_emergency_loiter_state() noexcept;
+    void service_pending_command_retry(uint64_t now_ns);
     void publish_heartbeat_shm(uint64_t now_ns);
     void publish_battery_shm(uint64_t now_ns);
 
@@ -272,9 +338,19 @@ private:
     bool seen_cmd_ever_{false};
     uint64_t last_cmd_rx_ns_{0ULL};
     bool self_failsafe_active_{false};
-    bool self_failsafe_loiter_sent_{false};
     bool emergency_override_active_{false};
-    bool emergency_loiter_sent_{false};
+
+    // Bounded COMMAND_ACK / HEARTBEAT verification & retry state (Issue #32)
+    BridgeCommandAck last_command_ack_{};
+    bool emergency_loiter_active_{false};
+    bool emergency_loiter_pending_{false};
+    bool emergency_loiter_acked_{false};
+    bool emergency_loiter_confirmed_{false};
+    bool emergency_loiter_rejected_{false};
+    uint8_t emergency_loiter_attempts_{0U};
+    uint8_t emergency_loiter_last_ack_result_{0U};
+    uint64_t emergency_loiter_last_tx_ns_{0ULL};
+    PendingCommandStatus pending_cmd_{};
 
     bool has_actuator_sent_{false};
     uint16_t last_actuator_pwm_{1100U};

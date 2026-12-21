@@ -528,11 +528,36 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
         case GOKAY_MAVLINK_MSG_ID_HEARTBEAT: {
             gokay_mav_heartbeat_t hb{};
             if (gokay_mavlink_decode_heartbeat(&msg, &hb) != 0 &&
-                hb.type != GOKAY_MAV_TYPE_GCS) {
+                hb.type != GOKAY_MAV_TYPE_GCS &&
+                hb.autopilot != GOKAY_MAV_AUTOPILOT_INVALID) {
                 pixhawk_connected_ = true;
                 last_pixhawk_hb_ns_ = now_ns;
                 autopilot_armed_ = (hb.base_mode & GOKAY_MAV_MODE_FLAG_ARMED) != 0U;
                 autopilot_custom_mode_ = hb.custom_mode;
+                if (emergency_loiter_active_ && hb.custom_mode == GOKAY_COPTER_MODE_LOITER) {
+                    emergency_loiter_confirmed_ = true;
+                    emergency_loiter_pending_ = false;
+                }
+                if (pending_cmd_.active &&
+                    pending_cmd_.has_expected_custom_mode &&
+                    hb.custom_mode == pending_cmd_.expected_custom_mode) {
+                    pending_cmd_.active = false;
+                }
+            }
+            break;
+        }
+
+        case GOKAY_MAVLINK_MSG_ID_COMMAND_ACK: {
+            gokay_mav_command_ack_t ack{};
+            if (gokay_mavlink_decode_command_ack(&msg, &ack) != 0) {
+                last_command_ack_.valid = true;
+                last_command_ack_.command = ack.command;
+                last_command_ack_.result = ack.result;
+                last_command_ack_.progress = ack.progress;
+                last_command_ack_.result_param2 = ack.result_param2;
+                last_command_ack_.timestamp_ns = now_ns;
+                ++last_command_ack_.ack_count;
+                handle_command_ack(ack, now_ns);
             }
             break;
         }
@@ -934,11 +959,174 @@ void PixhawkMavlinkBridge::handle_decoded_message(const gokay_mavlink_msg_t& msg
     }
 }
 
+void PixhawkMavlinkBridge::handle_command_ack(const gokay_mav_command_ack_t& ack,
+                                              uint64_t now_ns) noexcept {
+    if (emergency_loiter_active_ && ack.command == GOKAY_MAV_CMD_DO_SET_MODE) {
+        emergency_loiter_last_ack_result_ = ack.result;
+        if (ack.result == GOKAY_MAV_RESULT_ACCEPTED) {
+            emergency_loiter_acked_ = true;
+            emergency_loiter_rejected_ = false;
+            emergency_loiter_pending_ = false;
+        } else {
+            emergency_loiter_rejected_ = true;
+        }
+    }
+
+    if (pending_cmd_.active && ack.command == pending_cmd_.command) {
+        pending_cmd_.last_ack_result = ack.result;
+        pending_cmd_.last_ack_ns = now_ns;
+        if (ack.result == GOKAY_MAV_RESULT_ACCEPTED) {
+            pending_cmd_.acked = true;
+            pending_cmd_.rejected = false;
+            pending_cmd_.active = false;
+        } else {
+            pending_cmd_.rejected = true;
+        }
+    }
+}
+
+bool PixhawkMavlinkBridge::send_do_set_mode_raw(uint32_t custom_mode, uint8_t confirmation) {
+    uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
+    const std::size_t n = gokay_mavlink_encode_do_set_mode(frame,
+                                                           sizeof(frame),
+                                                           cfg_.sysid,
+                                                           cfg_.compid,
+                                                           wire_seq_++,
+                                                           cfg_.target_sysid,
+                                                           cfg_.target_compid,
+                                                           confirmation,
+                                                           custom_mode);
+    return n > 0U && write_transport(frame, n) > 0;
+}
+
+void PixhawkMavlinkBridge::reset_emergency_loiter_state() noexcept {
+    emergency_loiter_active_ = false;
+    emergency_loiter_pending_ = false;
+    emergency_loiter_acked_ = false;
+    emergency_loiter_confirmed_ = false;
+    emergency_loiter_rejected_ = false;
+    emergency_loiter_attempts_ = 0U;
+    emergency_loiter_last_ack_result_ = 0U;
+    emergency_loiter_last_tx_ns_ = 0ULL;
+}
+
+void PixhawkMavlinkBridge::trigger_or_retry_emergency_loiter(uint64_t now_ns) {
+    const uint8_t max_attempts = (cfg_.command_max_attempts > 0U) ? cfg_.command_max_attempts : 5U;
+    const uint64_t retry_ns =
+        (cfg_.command_retry_interval_ns > 0ULL) ? cfg_.command_retry_interval_ns : 200'000'000ULL;
+
+    if (!emergency_loiter_active_) {
+        emergency_loiter_active_ = true;
+        emergency_loiter_acked_ = false;
+        emergency_loiter_rejected_ = false;
+        emergency_loiter_last_ack_result_ = 0U;
+        emergency_loiter_confirmed_ =
+            (pixhawk_connected_ && autopilot_custom_mode_ == GOKAY_COPTER_MODE_LOITER);
+        emergency_loiter_attempts_ = 0U;
+        emergency_loiter_last_tx_ns_ = 0ULL;
+        emergency_loiter_pending_ = !emergency_loiter_confirmed_;
+
+        if (send_do_set_mode_raw(GOKAY_COPTER_MODE_LOITER, 0U)) {
+            emergency_loiter_attempts_ = 1U;
+            emergency_loiter_last_tx_ns_ = now_ns;
+            if (emergency_loiter_attempts_ >= max_attempts) {
+                emergency_loiter_pending_ = false;
+            }
+        }
+        return;
+    }
+
+    if (pixhawk_connected_ && autopilot_custom_mode_ == GOKAY_COPTER_MODE_LOITER) {
+        emergency_loiter_confirmed_ = true;
+        emergency_loiter_pending_ = false;
+        return;
+    }
+
+    if (!emergency_loiter_pending_ || emergency_loiter_acked_ || emergency_loiter_confirmed_) {
+        emergency_loiter_pending_ = false;
+        return;
+    }
+
+    if (emergency_loiter_attempts_ >= max_attempts) {
+        emergency_loiter_pending_ = false;
+        return;
+    }
+
+    if (emergency_loiter_attempts_ == 0U ||
+        (now_ns >= emergency_loiter_last_tx_ns_ &&
+         (now_ns - emergency_loiter_last_tx_ns_) >= retry_ns)) {
+        const uint8_t confirmation = emergency_loiter_attempts_;
+        if (send_do_set_mode_raw(GOKAY_COPTER_MODE_LOITER, confirmation)) {
+            ++emergency_loiter_attempts_;
+            emergency_loiter_last_tx_ns_ = now_ns;
+            if (emergency_loiter_attempts_ >= max_attempts) {
+                emergency_loiter_pending_ = false;
+            }
+        }
+    }
+}
+
+void PixhawkMavlinkBridge::service_pending_command_retry(uint64_t now_ns) {
+    if (!pending_cmd_.active || pending_cmd_.acked) {
+        pending_cmd_.active = false;
+        return;
+    }
+
+    if (pending_cmd_.has_expected_custom_mode &&
+        pixhawk_connected_ &&
+        autopilot_custom_mode_ == pending_cmd_.expected_custom_mode) {
+        pending_cmd_.active = false;
+        return;
+    }
+
+    const uint8_t max_attempts = (cfg_.command_max_attempts > 0U) ? cfg_.command_max_attempts : 5U;
+    const uint64_t retry_ns =
+        (cfg_.command_retry_interval_ns > 0ULL) ? cfg_.command_retry_interval_ns : 200'000'000ULL;
+
+    if (pending_cmd_.attempts >= max_attempts) {
+        pending_cmd_.active = false;
+        return;
+    }
+
+    if (now_ns >= pending_cmd_.last_tx_ns && (now_ns - pending_cmd_.last_tx_ns) >= retry_ns) {
+        const uint8_t confirmation = pending_cmd_.attempts;
+        uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
+        const std::size_t n = gokay_mavlink_encode_command_long(frame,
+                                                                sizeof(frame),
+                                                                cfg_.sysid,
+                                                                cfg_.compid,
+                                                                wire_seq_++,
+                                                                cfg_.target_sysid,
+                                                                cfg_.target_compid,
+                                                                pending_cmd_.command,
+                                                                confirmation,
+                                                                pending_cmd_.p1,
+                                                                pending_cmd_.p2,
+                                                                pending_cmd_.p3,
+                                                                pending_cmd_.p4,
+                                                                pending_cmd_.p5,
+                                                                pending_cmd_.p6,
+                                                                pending_cmd_.p7);
+        if (n > 0U && write_transport(frame, n) > 0) {
+            ++pending_cmd_.attempts;
+            pending_cmd_.last_tx_ns = now_ns;
+            if (pending_cmd_.attempts >= max_attempts) {
+                pending_cmd_.active = false;
+            }
+        }
+    }
+}
+
 void PixhawkMavlinkBridge::step(uint64_t now_ns) {
     if (now_ns == 0ULL) {
         now_ns = monotonic_now_ns();
     }
     if (!shm_opened_) {
+        if (emergency_loiter_active_) {
+            trigger_or_retry_emergency_loiter(now_ns);
+        } else {
+            service_pending_command_retry(now_ns);
+        }
         return;
     }
 
@@ -964,15 +1152,13 @@ void PixhawkMavlinkBridge::step(uint64_t now_ns) {
     }
     if (got_override && ovrd.override_active != 0U) {
         emergency_override_active_ = true;
+        pending_cmd_.active = false;
         (void)send_velocity_body_ned(
             static_cast<uint32_t>(now_ns / 1'000'000ULL), 0.0f, 0.0f, 0.0f, 0.0f);
         if (ovrd.payload_lock_cmd != 0U) {
             (void)send_actuator_pwm_if_changed(cfg_.actuator_pwm_locked);
         }
-        if (!emergency_loiter_sent_) {
-            (void)send_loiter_unlim();
-            emergency_loiter_sent_ = true;
-        }
+        trigger_or_retry_emergency_loiter(now_ns);
         publish_heartbeat_shm(now_ns);
         return;
     }
@@ -1001,18 +1187,15 @@ void PixhawkMavlinkBridge::step(uint64_t now_ns) {
             (cmd.watchdog_tripped != 0U || cmd.mission_phase == GOKAY_PHASE_EMERGENCY_HOLD);
         if (is_cmd_emg) {
             self_failsafe_active_ = true;
+            pending_cmd_.active = false;
             (void)send_velocity_body_ned(
                 static_cast<uint32_t>(now_ns / 1'000'000ULL), 0.0f, 0.0f, 0.0f, 0.0f);
             (void)send_actuator_pwm_if_changed(cfg_.actuator_pwm_locked);
-            if (!self_failsafe_loiter_sent_) {
-                (void)send_loiter_unlim();
-                self_failsafe_loiter_sent_ = true;
-            }
+            trigger_or_retry_emergency_loiter(now_ns);
         } else {
             self_failsafe_active_ = false;
-            self_failsafe_loiter_sent_ = false;
             emergency_override_active_ = false;
-            emergency_loiter_sent_ = false;
+            reset_emergency_loiter_state();
             (void)send_velocity_body_ned(static_cast<uint32_t>(now_ns / 1'000'000ULL),
                                          cmd.vx_mps,
                                          cmd.vy_mps,
@@ -1021,18 +1204,21 @@ void PixhawkMavlinkBridge::step(uint64_t now_ns) {
             const uint16_t pwm =
                 (cmd.payload_act_approved != 0U) ? cfg_.actuator_pwm_open : cfg_.actuator_pwm_locked;
             (void)send_actuator_pwm_if_changed(pwm);
+            service_pending_command_retry(now_ns);
         }
     } else if (seen_cmd_ever_ && now_ns > last_cmd_rx_ns_ &&
                (now_ns - last_cmd_rx_ns_) > cfg_.cmd_timeout_ns) {
         // 3. Autonomous 200 ms self-failsafe when 0x03 stops arriving
         self_failsafe_active_ = true;
+        pending_cmd_.active = false;
         (void)send_velocity_body_ned(
             static_cast<uint32_t>(now_ns / 1'000'000ULL), 0.0f, 0.0f, 0.0f, 0.0f);
         (void)send_actuator_pwm_if_changed(cfg_.actuator_pwm_locked);
-        if (!self_failsafe_loiter_sent_) {
-            (void)send_loiter_unlim();
-            self_failsafe_loiter_sent_ = true;
-        }
+        trigger_or_retry_emergency_loiter(now_ns);
+    } else if (emergency_override_active_ || self_failsafe_active_) {
+        trigger_or_retry_emergency_loiter(now_ns);
+    } else {
+        service_pending_command_retry(now_ns);
     }
 
     publish_heartbeat_shm(now_ns);
@@ -1115,20 +1301,37 @@ bool PixhawkMavlinkBridge::send_timesync_ping(int64_t tc1_ns) {
     return n > 0U && write_transport(frame, n) > 0;
 }
 
-bool PixhawkMavlinkBridge::send_set_mode(uint32_t custom_mode) {
-    uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
-    const std::size_t n = gokay_mavlink_encode_set_mode(frame,
-                                                        sizeof(frame),
-                                                        cfg_.sysid,
-                                                        cfg_.compid,
-                                                        wire_seq_++,
-                                                        cfg_.target_sysid,
-                                                        GOKAY_MAV_MODE_FLAG_CUSTOM,
-                                                        custom_mode);
-    return n > 0U && write_transport(frame, n) > 0;
+bool PixhawkMavlinkBridge::send_set_mode(uint32_t custom_mode, uint64_t now_ns) {
+    return send_do_set_mode(custom_mode, 0U, now_ns);
 }
 
-bool PixhawkMavlinkBridge::send_arm(bool arm_motors, bool force_magic) {
+bool PixhawkMavlinkBridge::send_do_set_mode(uint32_t custom_mode,
+                                            uint8_t confirmation,
+                                            uint64_t now_ns) {
+    if (!send_do_set_mode_raw(custom_mode, confirmation)) {
+        return false;
+    }
+    if (confirmation == 0U) {
+        const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
+        pending_cmd_ = PendingCommandStatus{};
+        pending_cmd_.active = true;
+        pending_cmd_.command = GOKAY_MAV_CMD_DO_SET_MODE;
+        pending_cmd_.attempts = 1U;
+        pending_cmd_.last_tx_ns = ts;
+        pending_cmd_.expected_custom_mode = custom_mode;
+        pending_cmd_.has_expected_custom_mode = true;
+        pending_cmd_.p1 = static_cast<float>(GOKAY_MAV_MODE_FLAG_CUSTOM);
+        pending_cmd_.p2 = static_cast<float>(custom_mode);
+        const uint8_t max_attempts =
+            (cfg_.command_max_attempts > 0U) ? cfg_.command_max_attempts : 5U;
+        if (pending_cmd_.attempts >= max_attempts) {
+            pending_cmd_.active = false;
+        }
+    }
+    return true;
+}
+
+bool PixhawkMavlinkBridge::send_arm(bool arm_motors, bool force_magic, uint64_t now_ns) {
     const float p1 = arm_motors ? 1.0f : 0.0f;
     // Safe default: force_magic == false -> param2 = 0.0f (NEVER 21196 unless explicit!)
     const float p2 = force_magic ? 21196.0f : 0.0f;
@@ -1143,7 +1346,23 @@ bool PixhawkMavlinkBridge::send_arm(bool arm_motors, bool force_magic) {
                                                             GOKAY_MAV_CMD_ARM_DISARM,
                                                             0U,
                                                             p1, p2, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
-    return n > 0U && write_transport(frame, n) > 0;
+    if (n == 0U || write_transport(frame, n) <= 0) {
+        return false;
+    }
+    const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
+    pending_cmd_ = PendingCommandStatus{};
+    pending_cmd_.active = true;
+    pending_cmd_.command = GOKAY_MAV_CMD_ARM_DISARM;
+    pending_cmd_.attempts = 1U;
+    pending_cmd_.last_tx_ns = ts;
+    pending_cmd_.p1 = p1;
+    pending_cmd_.p2 = p2;
+    const uint8_t max_attempts =
+        (cfg_.command_max_attempts > 0U) ? cfg_.command_max_attempts : 5U;
+    if (pending_cmd_.attempts >= max_attempts) {
+        pending_cmd_.active = false;
+    }
+    return true;
 }
 
 bool PixhawkMavlinkBridge::send_takeoff(float altitude_m) {
@@ -1162,7 +1381,7 @@ bool PixhawkMavlinkBridge::send_takeoff(float altitude_m) {
     return n > 0U && write_transport(frame, n) > 0;
 }
 
-bool PixhawkMavlinkBridge::send_land() {
+bool PixhawkMavlinkBridge::send_land(uint64_t now_ns) {
     uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
     const std::size_t n = gokay_mavlink_encode_command_long(frame,
                                                             sizeof(frame),
@@ -1175,7 +1394,21 @@ bool PixhawkMavlinkBridge::send_land() {
                                                             0U,
                                                             0.0f, 0.0f, 0.0f, 0.0f,
                                                             0.0f, 0.0f, 0.0f);
-    return n > 0U && write_transport(frame, n) > 0;
+    if (n == 0U || write_transport(frame, n) <= 0) {
+        return false;
+    }
+    const uint64_t ts = (now_ns > 0ULL) ? now_ns : monotonic_now_ns();
+    pending_cmd_ = PendingCommandStatus{};
+    pending_cmd_.active = true;
+    pending_cmd_.command = GOKAY_MAV_CMD_NAV_LAND;
+    pending_cmd_.attempts = 1U;
+    pending_cmd_.last_tx_ns = ts;
+    const uint8_t max_attempts =
+        (cfg_.command_max_attempts > 0U) ? cfg_.command_max_attempts : 5U;
+    if (pending_cmd_.attempts >= max_attempts) {
+        pending_cmd_.active = false;
+    }
+    return true;
 }
 
 bool PixhawkMavlinkBridge::send_message_interval(uint32_t msg_id, float interval_us) {
@@ -1249,11 +1482,8 @@ bool PixhawkMavlinkBridge::send_actuator_pwm_if_changed(uint16_t pwm_us) {
     return false;
 }
 
-bool PixhawkMavlinkBridge::send_loiter_unlim() {
-    uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
-    const std::size_t n = gokay_mavlink_encode_loiter_unlim(
-        frame, sizeof(frame), cfg_.sysid, cfg_.compid, wire_seq_++, cfg_.target_sysid, cfg_.target_compid);
-    return n > 0U && write_transport(frame, n) > 0;
+bool PixhawkMavlinkBridge::send_loiter_unlim(uint8_t confirmation) {
+    return send_do_set_mode_raw(GOKAY_COPTER_MODE_LOITER, confirmation);
 }
 
 gokay_mav_obstacle_distance_t PixhawkMavlinkBridge::build_obstacle_distance_msg(

@@ -430,6 +430,23 @@ size_t gokay_mavlink_encode_command_long(uint8_t* out_buf,
         GOKAY_MAVLINK_MSG_ID_COMMAND_LONG, payload, 33U, 152U);
 }
 
+size_t gokay_mavlink_encode_do_set_mode(uint8_t* out_buf,
+                                        size_t buf_cap,
+                                        uint8_t sysid,
+                                        uint8_t compid,
+                                        uint8_t seq,
+                                        uint8_t target_sys,
+                                        uint8_t target_comp,
+                                        uint8_t confirmation,
+                                        uint32_t custom_mode) {
+    return gokay_mavlink_encode_command_long(
+        out_buf, buf_cap, sysid, compid, seq,
+        target_sys, target_comp, GOKAY_MAV_CMD_DO_SET_MODE, confirmation,
+        (float)GOKAY_MAV_MODE_FLAG_CUSTOM,
+        (float)custom_mode,
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+}
+
 size_t gokay_mavlink_encode_loiter_unlim(uint8_t* out_buf,
                                          size_t buf_cap,
                                          uint8_t sysid,
@@ -437,10 +454,9 @@ size_t gokay_mavlink_encode_loiter_unlim(uint8_t* out_buf,
                                          uint8_t seq,
                                          uint8_t target_sys,
                                          uint8_t target_comp) {
-    return gokay_mavlink_encode_command_long(
+    return gokay_mavlink_encode_do_set_mode(
         out_buf, buf_cap, sysid, compid, seq,
-        target_sys, target_comp, GOKAY_MAV_CMD_NAV_LOITER_UNLIM, 0U,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        target_sys, target_comp, 0U, GOKAY_COPTER_MODE_LOITER);
 }
 
 size_t gokay_mavlink_encode_set_mode(uint8_t* out_buf,

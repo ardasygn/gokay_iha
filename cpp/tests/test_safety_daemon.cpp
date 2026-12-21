@@ -456,11 +456,15 @@ TEST(SafetyDaemonTest, CaseBMavlinkSigstopSigkillEsrchAndPtyUartTakeover) {
         for (ssize_t k = 0; k < n; ++k) {
             gokay_mavlink_msg_t msg{};
             if (gokay_mavlink_parse_byte(&parser, buf[k], &msg) != 0) {
-                if (msg.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG && msg.payload_len >= 30U) {
-                    const uint16_t cmd = static_cast<uint16_t>(msg.payload[28]) |
-                                         (static_cast<uint16_t>(msg.payload[29]) << 8U);
-                    if (cmd == GOKAY_MAV_CMD_NAV_LOITER_UNLIM) {
-                        found_loiter = true;
+                if (msg.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
+                    gokay_mav_command_long_t cl{};
+                    if (gokay_mavlink_decode_command_long(&msg, &cl) != 0) {
+                        EXPECT_NE(cl.command, GOKAY_MAV_CMD_NAV_LOITER_UNLIM);
+                        if (cl.command == GOKAY_MAV_CMD_DO_SET_MODE &&
+                            cl.param1 == static_cast<float>(GOKAY_MAV_MODE_FLAG_CUSTOM) &&
+                            cl.param2 == static_cast<float>(GOKAY_COPTER_MODE_LOITER)) {
+                            found_loiter = true;
+                        }
                     }
                 }
             }
@@ -727,11 +731,15 @@ static size_t count_loiter_frames_on_fd(int fd, gokay_mavlink_parser_t& parser) 
         for (ssize_t k = 0; k < n; ++k) {
             gokay_mavlink_msg_t msg{};
             if (gokay_mavlink_parse_byte(&parser, buf[k], &msg) != 0) {
-                if (msg.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG && msg.payload_len >= 30U) {
-                    const uint16_t cmd = static_cast<uint16_t>(msg.payload[28]) |
-                                         (static_cast<uint16_t>(msg.payload[29]) << 8U);
-                    if (cmd == GOKAY_MAV_CMD_NAV_LOITER_UNLIM) {
-                        ++count;
+                if (msg.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
+                    gokay_mav_command_long_t cl{};
+                    if (gokay_mavlink_decode_command_long(&msg, &cl) != 0) {
+                        EXPECT_NE(cl.command, GOKAY_MAV_CMD_NAV_LOITER_UNLIM);
+                        if (cl.command == GOKAY_MAV_CMD_DO_SET_MODE &&
+                            cl.param1 == static_cast<float>(GOKAY_MAV_MODE_FLAG_CUSTOM) &&
+                            cl.param2 == static_cast<float>(GOKAY_COPTER_MODE_LOITER)) {
+                            ++count;
+                        }
                     }
                 }
             }

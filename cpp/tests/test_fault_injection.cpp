@@ -578,5 +578,314 @@ TEST(FaultInjectionMatrixTest, FI14_QuadcopterEscZeroRpmPropulsionLoss) {
     EXPECT_EQ(safe.payload_act_approved, 0U);
 }
 
+TEST(FaultInjectionMatrixTest, FI15_TransientGpsAndLinkEmergencyHoldDebouncedRecovery) {
+    ModuleProfileManager profiles;
+    SystemFaultMonitor faults;
+    SensorHealthEvaluator health;
+    MissionFsmConfig fsm_cfg{};
+    fsm_cfg.emergency_recovery_duration_ns = 2'000'000'000ULL;
+    fsm_cfg.emergency_recovery_min_samples = 10U;
+
+    uint64_t t = 10'000'000'000ULL;
+    MissionStateMachine fsm(profiles, fsm_cfg, MissionPhase::CruiseToTarget, t);
+    SafetySupervisor sup(profiles, faults, &fsm);
+
+    auto run_step = [&](SyncedSensorBundle& b, bool mav_ok, float cmd_vx) {
+        faults.evaluate_bundle(b, false);
+        const auto h = health.evaluate(b, faults.gps_spoof_active(), false);
+
+        MissionInputs in{};
+        in.is_armed = true;
+        in.watchdog_ok = true;
+        in.sensors_healthy = (h.mode != DegradationMode::EmergencyHold &&
+                              h.mode != DegradationMode::RtlRequired &&
+                              !faults.gps_fault_active());
+        in.geofence_ok = true;
+        in.mavlink_ok = mav_ok;
+        (void)fsm.evaluate_bundle(b, in);
+
+        FlightCommand raw{};
+        raw.timestamp_ns = b.sync_timestamp_ns;
+        raw.vx_mps = cmd_vx;
+        raw.mission_phase = static_cast<uint8_t>(fsm.current_phase());
+
+        SupervisorInputContext ctx{};
+        ctx.bundle = &b;
+        ctx.health = &h;
+        ctx.safetyd_link_ok = true;
+        ctx.mavlink_connected = mav_ok;
+        ctx.is_armed = true;
+        ctx.geofence_ok = true;
+        ctx.now_ns = b.sync_timestamp_ns;
+        return sup.enforce(raw, ctx);
+    };
+
+    // 0. Nominal cruise tick establishes baseline RTK fix
+    auto b_init = make_fi_bundle(t, 10.0, 0.0, 4.0);
+    const auto init_cmd = run_step(b_init, true, 3.0f);
+    EXPECT_EQ(fsm.current_phase(), MissionPhase::CruiseToTarget);
+    EXPECT_FLOAT_EQ(init_cmd.vx_mps, 3.0f);
+
+    // 1. Transient GPS fix/HDOP loss -> enters EmergencyHold (not permanently latched)
+    t += 20'000'000ULL;
+    auto b_lost = make_fi_bundle(t, 10.0, 0.0, 4.0);
+    b_lost.gps.fix_type = 0U;
+    b_lost.gps.hdop_cm = 680U;
+    const auto hold_cmd = run_step(b_lost, true, 3.0f);
+    EXPECT_EQ(fsm.current_phase(), MissionPhase::EmergencyHold);
+    EXPECT_EQ(fsm.pre_emergency_phase(), MissionPhase::CruiseToTarget);
+    EXPECT_FALSE(fsm.emergency_latched());
+    EXPECT_EQ(fsm.emergency_cause(), EmergencyHoldCause::TransientFault);
+    EXPECT_EQ(hold_cmd.mission_phase, static_cast<uint8_t>(MissionPhase::EmergencyHold));
+    EXPECT_FLOAT_EQ(hold_cmd.vx_mps, 0.0f);
+
+    // 2. Healthy ticks for 1.50 s (< 2.0 s) stay in EmergencyHold with zero velocity
+    for (int i = 0; i < 75; ++i) {
+        t += 20'000'000ULL;
+        auto b_ok = make_fi_bundle(t, 10.0, 0.0, 4.0);
+        const auto c = run_step(b_ok, true, 3.0f);
+        EXPECT_EQ(fsm.current_phase(), MissionPhase::EmergencyHold);
+        EXPECT_FLOAT_EQ(c.vx_mps, 0.0f);
+    }
+    EXPECT_EQ(fsm.emergency_recovery_samples(), 75U);
+
+    // 3. Single transient link glitch resets debounce window completely
+    t += 20'000'000ULL;
+    auto b_glitch = make_fi_bundle(t, 10.0, 0.0, 4.0);
+    (void)run_step(b_glitch, false, 3.0f);
+    EXPECT_EQ(fsm.current_phase(), MissionPhase::EmergencyHold);
+    EXPECT_EQ(fsm.emergency_recovery_samples(), 0U);
+
+    // 4. Healthy ticks for 1.98 s after reset still stay in EmergencyHold
+    for (int i = 0; i < 100; ++i) {
+        t += 20'000'000ULL;
+        auto b_ok = make_fi_bundle(t, 10.0, 0.0, 4.0);
+        const auto c = run_step(b_ok, true, 3.0f);
+        EXPECT_EQ(fsm.current_phase(), MissionPhase::EmergencyHold);
+        EXPECT_FLOAT_EQ(c.vx_mps, 0.0f);
+    }
+
+    // 5. At >= 2.00 s continuous healthy window (101st sample) -> exits to CruiseToTarget
+    t += 20'000'000ULL;
+    auto b_rec = make_fi_bundle(t, 10.0, 0.0, 4.0);
+    const auto rec_cmd = run_step(b_rec, true, 3.0f);
+    EXPECT_EQ(fsm.current_phase(), MissionPhase::CruiseToTarget);
+    EXPECT_EQ(fsm.emergency_recovery_count(), 1ULL);
+    EXPECT_EQ(rec_cmd.mission_phase, static_cast<uint8_t>(MissionPhase::CruiseToTarget));
+    EXPECT_FLOAT_EQ(rec_cmd.vx_mps, 3.0f);
+
+    // 6. Unsafe prior phase (ReleasePayload / Idle / Completed) falls back to Rtl on recovery
+    MissionStateMachine fsm_payload(profiles, fsm_cfg, MissionPhase::ReleasePayload, t);
+    EXPECT_TRUE(fsm_payload.enter_emergency_hold(EmergencyHoldCause::TransientFault, t));
+    EXPECT_EQ(fsm_payload.current_phase(), MissionPhase::EmergencyHold);
+    EXPECT_EQ(fsm_payload.pre_emergency_phase(), MissionPhase::ReleasePayload);
+
+    MissionInputs healthy_in{};
+    healthy_in.is_armed = true;
+    healthy_in.watchdog_ok = true;
+    healthy_in.sensors_healthy = true;
+    healthy_in.geofence_ok = true;
+    healthy_in.mavlink_ok = true;
+
+    // Sparse ticks: >= 2.0 s elapsed with only 5 samples (< 10) must NOT exit yet!
+    for (int i = 0; i < 5; ++i) {
+        t += 600'000'000ULL;
+        EXPECT_EQ(fsm_payload.evaluate_bundle(make_fi_bundle(t, 10.0, 0.0, 4.0), healthy_in),
+                  MissionPhase::EmergencyHold);
+    }
+    EXPECT_EQ(fsm_payload.emergency_recovery_samples(), 5U);
+
+    // Remaining 5 samples satisfy both >= 10 samples and >= 2.0 s -> transitions to Rtl (NEVER ReleasePayload!)
+    for (int i = 0; i < 4; ++i) {
+        t += 20'000'000ULL;
+        EXPECT_EQ(fsm_payload.evaluate_bundle(make_fi_bundle(t, 10.0, 0.0, 4.0), healthy_in),
+                  MissionPhase::EmergencyHold);
+    }
+    t += 20'000'000ULL;
+    EXPECT_EQ(fsm_payload.evaluate_bundle(make_fi_bundle(t, 10.0, 0.0, 4.0), healthy_in),
+              MissionPhase::Rtl);
+
+    // Verify explicit safe-resume mapping for all non-resumable phases
+    EXPECT_EQ(MissionStateMachine::safe_resume_phase_for(MissionPhase::ReleasePayload), MissionPhase::Rtl);
+    EXPECT_EQ(MissionStateMachine::safe_resume_phase_for(MissionPhase::Idle), MissionPhase::Rtl);
+    EXPECT_EQ(MissionStateMachine::safe_resume_phase_for(MissionPhase::EmergencyHold), MissionPhase::Rtl);
+    EXPECT_EQ(MissionStateMachine::safe_resume_phase_for(MissionPhase::Completed), MissionPhase::Rtl);
+    EXPECT_EQ(MissionStateMachine::safe_resume_phase_for(MissionPhase::CruiseToTarget), MissionPhase::CruiseToTarget);
+    EXPECT_EQ(MissionStateMachine::safe_resume_phase_for(MissionPhase::ReturnToHome), MissionPhase::ReturnToHome);
+}
+
+TEST(FaultInjectionMatrixTest, FI16_CriticalPropulsionFailurePermanentEmergencyHoldLatch) {
+    SensorHealthEvaluator health;
+    ModuleProfileManager profiles;
+    SystemFaultMonitor faults;
+    uint64_t t = 20'000'000'000ULL;
+    MissionStateMachine fsm(profiles, {}, MissionPhase::CruiseToTarget, t);
+    SafetySupervisor sup(profiles, faults, &fsm);
+
+    // Inject motor #1 ESC 0-RPM propulsion loss while armed at 60% throttle
+    auto b_fail = make_fi_bundle(t, 5.0, 5.0, 6.0);
+    b_fail.motors.rpm[1] = 0U;
+    const auto h_fail = health.evaluate(b_fail, false, false);
+    ASSERT_NE(h_fail.reason_flags & health_reason::kPropulsionLoss, 0U);
+
+    FlightCommand raw{};
+    raw.timestamp_ns = t;
+    raw.vx_mps = 3.5f;
+    raw.mission_phase = static_cast<uint8_t>(MissionPhase::CruiseToTarget);
+
+    SupervisorInputContext ctx{};
+    ctx.bundle = &b_fail;
+    ctx.health = &h_fail;
+    ctx.safetyd_link_ok = true;
+    ctx.mavlink_connected = true;
+    ctx.is_armed = true;
+    ctx.geofence_ok = true;
+    ctx.now_ns = t;
+
+    const auto latched_cmd = sup.enforce(raw, ctx);
+    EXPECT_EQ(latched_cmd.mission_phase, static_cast<uint8_t>(MissionPhase::EmergencyHold));
+    EXPECT_FLOAT_EQ(latched_cmd.vx_mps, 0.0f);
+    EXPECT_NE(sup.last_audit().reason_flags & supervisor_reason::kPropulsionLoss, 0U);
+    EXPECT_EQ(fsm.current_phase(), MissionPhase::EmergencyHold);
+    EXPECT_TRUE(fsm.emergency_latched());
+    EXPECT_EQ(fsm.emergency_cause(), EmergencyHoldCause::PermanentPropulsion);
+
+    // Feed >= 5.5 s (275 ticks @ 20 ms) of completely healthy telemetry -> MUST stay permanently latched
+    MissionInputs healthy_in{};
+    healthy_in.is_armed = true;
+    healthy_in.watchdog_ok = true;
+    healthy_in.sensors_healthy = true;
+    healthy_in.geofence_ok = true;
+    healthy_in.mavlink_ok = true;
+
+    for (int i = 0; i < 275; ++i) {
+        t += 20'000'000ULL;
+        auto b_ok = make_fi_bundle(t, 5.0, 5.0, 6.0);
+        const auto h_ok = health.evaluate(b_ok, false, false);
+        EXPECT_EQ(fsm.evaluate_bundle(b_ok, healthy_in), MissionPhase::EmergencyHold);
+
+        ctx.bundle = &b_ok;
+        ctx.health = &h_ok;
+        ctx.now_ns = t;
+        raw.timestamp_ns = t;
+        raw.mission_phase = static_cast<uint8_t>(MissionPhase::CruiseToTarget);
+        const auto c = sup.enforce(raw, ctx);
+        EXPECT_EQ(c.mission_phase, static_cast<uint8_t>(MissionPhase::EmergencyHold));
+        EXPECT_FLOAT_EQ(c.vx_mps, 0.0f);
+    }
+
+    EXPECT_TRUE(fsm.emergency_latched());
+    EXPECT_FALSE(fsm.transition_to(MissionPhase::CruiseToTarget, t + 20'000'000ULL));
+    EXPECT_FALSE(fsm.reset_emergency_latch(true));   // Refused while armed
+    EXPECT_TRUE(fsm.reset_emergency_latch(false));   // Allowed only when disarmed
+    EXPECT_FALSE(fsm.emergency_latched());
+}
+
+TEST(FaultInjectionMatrixTest, FI17_SafetydWatchdogTripPermanentLatchAndTransientUpgrade) {
+    ModuleProfileManager profiles;
+    SystemFaultMonitor faults;
+    SensorHealthEvaluator health;
+    uint64_t t = 30'000'000'000ULL;
+
+    // Part A: Direct gokay_safetyd watchdog trip stays permanently latched even after >= 5.0 s healthy
+    MissionStateMachine fsm_direct(profiles, {}, MissionPhase::CruiseToTarget, t);
+    SafetySupervisor sup_direct(profiles, faults, &fsm_direct);
+
+    auto b_ok = make_fi_bundle(t, 8.0, 0.0, 5.0);
+    const auto h_ok = health.evaluate(b_ok, false, false);
+
+    SafetyStatus ss_tripped{};
+    ss_tripped.watchdog_tripped = 1U;
+    ss_tripped.relay_gpio_state = 0U;
+
+    FlightCommand raw{};
+    raw.timestamp_ns = t;
+    raw.vx_mps = 4.0f;
+    raw.mission_phase = static_cast<uint8_t>(MissionPhase::CruiseToTarget);
+
+    SupervisorInputContext ctx{};
+    ctx.bundle = &b_ok;
+    ctx.health = &h_ok;
+    ctx.safetyd_status = &ss_tripped;
+    ctx.safetyd_link_ok = true;
+    ctx.mavlink_connected = true;
+    ctx.is_armed = true;
+    ctx.geofence_ok = true;
+    ctx.now_ns = t;
+
+    const auto tripped_cmd = sup_direct.enforce(raw, ctx);
+    EXPECT_EQ(tripped_cmd.watchdog_tripped, 1U);
+    EXPECT_EQ(tripped_cmd.mission_phase, static_cast<uint8_t>(MissionPhase::EmergencyHold));
+    EXPECT_EQ(fsm_direct.current_phase(), MissionPhase::EmergencyHold);
+    EXPECT_TRUE(fsm_direct.emergency_latched());
+    EXPECT_EQ(fsm_direct.emergency_cause(), EmergencyHoldCause::PermanentSafetyDaemon);
+
+    SafetyStatus ss_clear{};
+    ss_clear.watchdog_tripped = 0U;
+    ctx.safetyd_status = &ss_clear;
+
+    MissionInputs healthy_in{};
+    healthy_in.is_armed = true;
+    healthy_in.watchdog_ok = true;
+    healthy_in.sensors_healthy = true;
+    healthy_in.geofence_ok = true;
+    healthy_in.mavlink_ok = true;
+
+    for (int i = 0; i < 260; ++i) {
+        t += 20'000'000ULL;
+        b_ok = make_fi_bundle(t, 8.0, 0.0, 5.0);
+        EXPECT_EQ(fsm_direct.evaluate_bundle(b_ok, healthy_in), MissionPhase::EmergencyHold);
+        ctx.bundle = &b_ok;
+        ctx.now_ns = t;
+        const auto c = sup_direct.enforce(raw, ctx);
+        EXPECT_EQ(c.mission_phase, static_cast<uint8_t>(MissionPhase::EmergencyHold));
+        EXPECT_FLOAT_EQ(c.vx_mps, 0.0f);
+    }
+    EXPECT_TRUE(fsm_direct.emergency_latched());
+
+    // Part B: Transient fault enters EmergencyHold -> subsequent gokay_safetyd trip upgrades to permanent latch
+    MissionStateMachine fsm_upg(profiles, {}, MissionPhase::CruiseToTarget, t);
+    SafetySupervisor sup_upg(profiles, faults, &fsm_upg);
+
+    // Enter via transient fault (unlatched)
+    EXPECT_TRUE(fsm_upg.enter_emergency_hold(EmergencyHoldCause::TransientFault, t));
+    EXPECT_EQ(fsm_upg.current_phase(), MissionPhase::EmergencyHold);
+    EXPECT_FALSE(fsm_upg.emergency_latched());
+
+    // Accumulate 1.0 s of healthy debounce samples
+    for (int i = 0; i < 50; ++i) {
+        t += 20'000'000ULL;
+        EXPECT_EQ(fsm_upg.evaluate_bundle(make_fi_bundle(t, 8.0, 0.0, 5.0), healthy_in),
+                  MissionPhase::EmergencyHold);
+    }
+    EXPECT_EQ(fsm_upg.emergency_recovery_samples(), 50U);
+
+    // Inject safetyd watchdog trip while in EmergencyHold -> upgrades to permanent latch!
+    t += 20'000'000ULL;
+    b_ok = make_fi_bundle(t, 8.0, 0.0, 5.0);
+    ctx.bundle = &b_ok;
+    ctx.safetyd_status = &ss_tripped;
+    ctx.now_ns = t;
+    const auto upg_cmd = sup_upg.enforce(raw, ctx);
+    EXPECT_EQ(upg_cmd.watchdog_tripped, 1U);
+    EXPECT_TRUE(fsm_upg.emergency_latched());
+    EXPECT_EQ(fsm_upg.emergency_cause(), EmergencyHoldCause::PermanentSafetyDaemon);
+    EXPECT_EQ(fsm_upg.emergency_recovery_samples(), 0U);
+
+    // Even after >= 5.2 s of completely healthy ticks, remains permanently locked!
+    ctx.safetyd_status = &ss_clear;
+    for (int i = 0; i < 260; ++i) {
+        t += 20'000'000ULL;
+        b_ok = make_fi_bundle(t, 8.0, 0.0, 5.0);
+        EXPECT_EQ(fsm_upg.evaluate_bundle(b_ok, healthy_in), MissionPhase::EmergencyHold);
+        ctx.bundle = &b_ok;
+        ctx.now_ns = t;
+        const auto c = sup_upg.enforce(raw, ctx);
+        EXPECT_EQ(c.mission_phase, static_cast<uint8_t>(MissionPhase::EmergencyHold));
+        EXPECT_FLOAT_EQ(c.vx_mps, 0.0f);
+    }
+    EXPECT_TRUE(fsm_upg.emergency_latched());
+}
+
 }  // namespace
 }  // namespace gokay

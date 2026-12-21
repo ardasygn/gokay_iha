@@ -882,4 +882,168 @@ TEST(FlightCoreTest, BatteryShmLiveStaleLowVoltAndRateLimitedOpenRetry) {
     cleanup_shm_cfg(shm_cfg);
 }
 
+TEST(FlightCoreTest, EmergencyHoldTransientRecoveryAndSafetydPermanentLatchEndToEnd) {
+    const std::string p = unique_prefix("fc_emgrec");
+    const auto shm_cfg = make_shm_cfg(p);
+    cleanup_shm_cfg(shm_cfg);
+
+    ShmTripleWriter<SafetyStatus> ss_w;
+    ShmTripleWriter<MavlinkHeartbeat> hb_w;
+    ShmTripleWriter<GpsRtk> gps_w;
+    ShmTripleWriter<RadarAlt> rad_w;
+    ShmTripleWriter<MotorImu> mot_w;
+    ASSERT_TRUE(ss_w.open(shm_cfg.shm_safety_status, ChannelId::SafetyStatus));
+    ASSERT_TRUE(hb_w.open(shm_cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+    ASSERT_TRUE(gps_w.open(shm_cfg.shm_sensor_gps, ChannelId::SensorGps));
+    ASSERT_TRUE(rad_w.open(shm_cfg.shm_sensor_radar, ChannelId::SensorRadar));
+    ASSERT_TRUE(mot_w.open(shm_cfg.shm_sensor_motors, ChannelId::SensorMotorsImu));
+
+    FlightCore core;
+    ASSERT_TRUE(core.open_shm(shm_cfg));
+
+    uint64_t t_ns = 40'000'000'000ULL;
+    uint64_t seq = 0ULL;
+    auto pub_tick = [&](uint64_t ts,
+                        uint8_t gps_fix,
+                        uint16_t gps_hdop_cm,
+                        uint8_t safetyd_trip,
+                        bool publish_sensors = true) {
+        ++seq;
+        SafetyStatus ss{};
+        ss.seq = seq;
+        ss.timestamp_ns = ts;
+        ss.watchdog_tripped = safetyd_trip;
+        ASSERT_TRUE(ss_w.publish(ss));
+
+        MavlinkHeartbeat hb{};
+        hb.seq = seq;
+        hb.timestamp_ns = ts;
+        hb.pixhawk_connected = 1U;
+        ASSERT_TRUE(hb_w.publish(hb));
+
+        if (publish_sensors) {
+            GpsRtk gps{};
+            gps.seq = seq;
+            gps.timestamp_ns = ts;
+            gps.north_mm = 10000;
+            gps.east_mm = 0;
+            gps.down_mm = -4000;
+            gps.hdop_cm = gps_hdop_cm;
+            gps.fix_type = gps_fix;
+            gps.valid = (gps_fix >= 3U) ? 1U : 0U;
+            ASSERT_TRUE(gps_w.publish(gps));
+
+            RadarAlt rad{};
+            rad.seq = seq;
+            rad.timestamp_ns = ts;
+            rad.surface_dist_mm = 4000;
+            rad.signal_quality_pct = 98U;
+            rad.valid = 1U;
+            ASSERT_TRUE(rad_w.publish(rad));
+
+            MotorImu mot{};
+            mot.seq = seq;
+            mot.timestamp_ns = ts;
+            mot.motor_count = 4U;
+            mot.throttle_cpct = 6000U;
+            mot.rpm[0] = 4200U;
+            mot.rpm[1] = 4200U;
+            mot.rpm[2] = 4200U;
+            mot.rpm[3] = 4200U;
+            mot.armed = 1U;
+            mot.valid = 1U;
+            ASSERT_TRUE(mot_w.publish(mot));
+        }
+
+        AlgorithmCommand nav{};
+        nav.timestamp_ns = ts;
+        nav.source = AlgorithmSourceId::AutonomousNav;
+        nav.base_score = 50.0f;
+        nav.vx_mps = 3.0f;
+        core.submit_raw_command(nav, ts);
+    };
+
+    // 1. Climb cleanly into CruiseToTarget (Idle -> Takeoff -> CruiseToTarget)
+    pub_tick(t_ns, 6U, 45U, 0U);
+    EXPECT_EQ(core.step(t_ns).phase, MissionPhase::Takeoff);
+    t_ns += 20'000'000ULL;
+    pub_tick(t_ns, 6U, 45U, 0U);
+    const auto cruise = core.step(t_ns);
+    EXPECT_EQ(cruise.phase, MissionPhase::CruiseToTarget);
+    EXPECT_FLOAT_EQ(cruise.final_cmd.vx_mps, 3.0f);
+
+    // 2. Transient GPS fix loss -> EmergencyHold (not latched) with zero velocity
+    t_ns += 20'000'000ULL;
+    pub_tick(t_ns, 0U, 650U, 0U);
+    const auto gps_lost = core.step(t_ns);
+    EXPECT_EQ(gps_lost.phase, MissionPhase::EmergencyHold);
+    EXPECT_FALSE(gps_lost.emergency_latched);
+    EXPECT_EQ(gps_lost.emergency_cause, EmergencyHoldCause::TransientFault);
+    EXPECT_FLOAT_EQ(gps_lost.final_cmd.vx_mps, 0.0f);
+
+    // 3. Healthy ticks for 1.0 s -> still in EmergencyHold with zero velocity
+    for (int i = 0; i < 50; ++i) {
+        t_ns += 20'000'000ULL;
+        pub_tick(t_ns, 6U, 45U, 0U);
+        const auto r = core.step(t_ns);
+        EXPECT_EQ(r.phase, MissionPhase::EmergencyHold);
+        EXPECT_FLOAT_EQ(r.final_cmd.vx_mps, 0.0f);
+    }
+    EXPECT_EQ(core.mission_fsm().emergency_recovery_samples(), 50U);
+
+    // 4. Single GPS HDOP spike resets debounce window
+    t_ns += 20'000'000ULL;
+    pub_tick(t_ns, 6U, 400U, 0U);
+    const auto glitch = core.step(t_ns);
+    EXPECT_EQ(glitch.phase, MissionPhase::EmergencyHold);
+    EXPECT_EQ(glitch.emergency_recovery_samples, 0U);
+
+    // 5. Healthy for 1.98 s -> still EmergencyHold; at 2.00 s -> cleanly resumes CruiseToTarget
+    for (int i = 0; i < 100; ++i) {
+        t_ns += 20'000'000ULL;
+        pub_tick(t_ns, 6U, 45U, 0U);
+        const auto r = core.step(t_ns);
+        EXPECT_EQ(r.phase, MissionPhase::EmergencyHold);
+        EXPECT_FLOAT_EQ(r.final_cmd.vx_mps, 0.0f);
+    }
+    t_ns += 20'000'000ULL;
+    pub_tick(t_ns, 6U, 45U, 0U);
+    const auto resumed = core.step(t_ns);
+    EXPECT_EQ(resumed.phase, MissionPhase::CruiseToTarget);
+    EXPECT_FLOAT_EQ(resumed.final_cmd.vx_mps, 3.0f);
+
+    // 6. Transient sensor dropout -> EmergencyHold -> upgraded to permanent latch by safetyd trip!
+    t_ns += 400'000'000ULL;
+    pub_tick(t_ns, 6U, 45U, 0U, false);
+    const auto sloss = core.step(t_ns);
+    EXPECT_EQ(sloss.phase, MissionPhase::EmergencyHold);
+    EXPECT_FALSE(sloss.emergency_latched);
+
+    t_ns += 20'000'000ULL;
+    pub_tick(t_ns, 6U, 45U, 1U, true);
+    const auto wd_trip = core.step(t_ns);
+    EXPECT_EQ(wd_trip.phase, MissionPhase::EmergencyHold);
+    EXPECT_TRUE(wd_trip.emergency_latched);
+    EXPECT_EQ(wd_trip.emergency_cause, EmergencyHoldCause::PermanentSafetyDaemon);
+    EXPECT_EQ(wd_trip.final_cmd.watchdog_tripped, 1U);
+
+    // 7. 5.2 s of healthy ticks after safetyd clears -> remains permanently latched!
+    for (int i = 0; i < 260; ++i) {
+        t_ns += 20'000'000ULL;
+        pub_tick(t_ns, 6U, 45U, 0U, true);
+        const auto r = core.step(t_ns);
+        EXPECT_EQ(r.phase, MissionPhase::EmergencyHold);
+        EXPECT_TRUE(r.emergency_latched);
+        EXPECT_FLOAT_EQ(r.final_cmd.vx_mps, 0.0f);
+    }
+
+    core.close(true);
+    ss_w.close(true);
+    hb_w.close(true);
+    gps_w.close(true);
+    rad_w.close(true);
+    mot_w.close(true);
+    cleanup_shm_cfg(shm_cfg);
+}
+
 }  // namespace
