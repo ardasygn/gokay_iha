@@ -57,17 +57,17 @@ ArbiterResult CommandArbiter::evaluate(uint64_t now_ns) noexcept {
     res.cmd.active_module_mode = static_cast<uint8_t>(active_module_mode_);
 
     double total_score = 0.0;
-    double weighted_vx = 0.0;
-    double weighted_vy = 0.0;
-    double weighted_vz = 0.0;
-    double weighted_yaw = 0.0;
     float min_brake = 1.0f;
+    float min_non_ca_brake = 1.0f;
     float best_score = -1.0f;
     AlgorithmSourceId best_src = AlgorithmSourceId::None;
     uint64_t latest_capture_ns = 0ULL;
     bool payload_req = false;
     PayloadActuatorMask req_mask = kActuatorNone;
 
+    // Pass 1: Aggregate active weights and separate global min_brake from non-CA braking
+    // so CollisionAvoidance's own braking_damping_factor cancels competing forward-motion
+    // commands (Nav/Pilot/Landing) WITHOUT zeroing out CA's own bounded retreat vector.
     for (const auto& slot : inputs_) {
         if (!slot.active) {
             continue;
@@ -77,16 +77,13 @@ ArbiterResult CommandArbiter::evaluate(uint64_t now_ns) noexcept {
             continue;
         }
 
-        const double w = static_cast<double>(eff);
-        total_score += w;
-        weighted_vx += w * (std::isfinite(slot.cmd.vx_mps) ? static_cast<double>(slot.cmd.vx_mps) : 0.0);
-        weighted_vy += w * (std::isfinite(slot.cmd.vy_mps) ? static_cast<double>(slot.cmd.vy_mps) : 0.0);
-        weighted_vz += w * (std::isfinite(slot.cmd.vz_mps) ? static_cast<double>(slot.cmd.vz_mps) : 0.0);
-        weighted_yaw +=
-            w * (std::isfinite(slot.cmd.yaw_rate_dps) ? static_cast<double>(slot.cmd.yaw_rate_dps) : 0.0);
+        total_score += static_cast<double>(eff);
 
         const float clamped_brake = std::clamp(slot.cmd.braking_damping_factor, 0.0f, 1.0f);
         min_brake = std::min(min_brake, clamped_brake);
+        if (slot.cmd.source != AlgorithmSourceId::CollisionAvoidance) {
+            min_non_ca_brake = std::min(min_non_ca_brake, clamped_brake);
+        }
 
         if (eff >= best_score) {
             best_score = eff;
@@ -109,7 +106,34 @@ ArbiterResult CommandArbiter::evaluate(uint64_t now_ns) noexcept {
         return res;
     }
 
-    const double inv = (1.0 / total_score) * static_cast<double>(min_brake);
+    // Pass 2: Weighted velocity fusion with asymmetric braking:
+    // - Non-CA inputs are damped by min_brake (0.0 inside CA stop_distance_m -> forward cmd = 0).
+    // - CA input is damped only by min_non_ca_brake so its bounded escape/retreat acts cleanly.
+    double weighted_vx = 0.0;
+    double weighted_vy = 0.0;
+    double weighted_vz = 0.0;
+    double weighted_yaw = 0.0;
+    for (const auto& slot : inputs_) {
+        if (!slot.active) {
+            continue;
+        }
+        const float eff = slot.cmd.effective_score();
+        if (!std::isfinite(eff) || eff <= 0.0f) {
+            continue;
+        }
+        const double slot_brake =
+            (slot.cmd.source == AlgorithmSourceId::CollisionAvoidance)
+                ? static_cast<double>(min_non_ca_brake)
+                : static_cast<double>(min_brake);
+        const double w = static_cast<double>(eff) * slot_brake;
+        weighted_vx += w * (std::isfinite(slot.cmd.vx_mps) ? static_cast<double>(slot.cmd.vx_mps) : 0.0);
+        weighted_vy += w * (std::isfinite(slot.cmd.vy_mps) ? static_cast<double>(slot.cmd.vy_mps) : 0.0);
+        weighted_vz += w * (std::isfinite(slot.cmd.vz_mps) ? static_cast<double>(slot.cmd.vz_mps) : 0.0);
+        weighted_yaw +=
+            w * (std::isfinite(slot.cmd.yaw_rate_dps) ? static_cast<double>(slot.cmd.yaw_rate_dps) : 0.0);
+    }
+
+    const double inv = 1.0 / total_score;
     res.cmd.source_capture_ns = latest_capture_ns;
     res.cmd.vx_mps = static_cast<float>(weighted_vx * inv);
     res.cmd.vy_mps = static_cast<float>(weighted_vy * inv);

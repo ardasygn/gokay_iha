@@ -18,6 +18,7 @@
 #include "gokay/blackbox_sqlite.hpp"
 #include "gokay/clock.hpp"
 #include "gokay/collision_avoidance.hpp"
+#include "gokay/entrapment_detector.hpp"
 #include "gokay/flight_core.hpp"
 #include "gokay/gcs_gateway.hpp"
 #include "gokay/mavlink_bridge.hpp"
@@ -41,6 +42,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <termios.h>
 #include <unistd.h>
 #include <vector>
@@ -49,6 +51,8 @@ namespace gokay {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr const char* kSitlRealismTag =
+    "[SIMULATED: static-trees, synthetic-vision, no-hw-wdt, no-uart-takeover, synthetic-payload-ack]";
 
 std::atomic<bool> g_stop_requested{false};
 
@@ -155,6 +159,7 @@ struct SitlRunnerArgs {
     double target_e_m{12.0};
     double timeout_sec{0.0};  // 0 = sinirsiz (interaktif mod)
     bool auto_start{false};
+    bool sim_disable_ground_inhibit{false};
     std::string db_path{"storage/logs/gokay_gazebo_native.db"};
 };
 
@@ -229,6 +234,8 @@ bool parse_args(int argc, char** argv, SitlRunnerArgs& out) {
             out.db_path = std::string(val);
         } else if (arg == "--auto") {
             out.auto_start = true;
+        } else if (arg == "--sim-disable-ground-inhibit") {
+            out.sim_disable_ground_inhibit = true;
         } else if (arg == "--help" || arg == "-h") {
             std::printf(
                 "Usage: gokay_gazebo_sitl [--mavlink-port 14540] [--gcs-ip \"\"] "
@@ -293,6 +300,8 @@ void print_standby_menu(NavAlgoChoice algo, ModuleMode mod, double alt_m) {
     std::printf(
         "\n=========================================================================================================\n"
         "           GOKAY IHA — YENI NATIVE C11 / C++20 KONTROL MERKEZI (GAZEBO + ARDUPILOT + AIKAMERA)           \n"
+        "  %s\n"
+        "  NOTICE: SITL simulation is NOT hardware validation (no physical WDT, no UART takeover).\n"
         "=========================================================================================================\n"
         "  Secili Algoritma : %-16s | Aktif Modul : %-6.*s | Hedef Irtifa : %.1f m\n"
         "---------------------------------------------------------------------------------------------------------\n"
@@ -302,6 +311,7 @@ void print_standby_menu(NavAlgoChoice algo, ModuleMode mod, double alt_m) {
         "  [M] Modul Degistir (MODE1/2/3)  | [R] Acil RTL   | [L] Acil LAND  | [0] Guvenli Cikis\n"
         "=========================================================================================================\n"
         "Seciminiz (tek tus yeterlidir): ",
+        kSitlRealismTag,
         algo_label(algo),
         static_cast<int>(mod_sv.size()),
         mod_sv.data(),
@@ -314,10 +324,12 @@ void print_telemetry_header() {
     std::printf(
         "\n=========================================================================================================\n"
         "  CANLI TELEMETRI & HAKEM PANELI   [1]=Manuel | [2]=Otonom | [A/B/C]=Algo | [M]=Modul | [R]=RTL | [L]=LAND | [0]=Cikis\n"
+        "  %s\n"
         "=========================================================================================================\n"
-        "%-6s | %-6s | %-15s | %-15s | %-12s | %-17s | %-16s | %-5s\n"
+        "%-6s | %-6s | %-15s | %-15s | %-12s | %-17s | %-16s | %-5s | %-12s\n"
         "---------------------------------------------------------------------------------------------------------\n",
-        "ZAMAN", "IRTIFA", "KONUM (N, E)", "ALGO / HEDEF", "EN YAKIN AGAC", "HAKEM LIDERI", "FAZ", "MODUL");
+        kSitlRealismTag,
+        "ZAMAN", "IRTIFA", "KONUM (N, E)", "ALGO / HEDEF", "EN YAKIN AGAC", "HAKEM LIDERI", "FAZ", "MODUL", "BATARYA");
     std::fflush(stdout);
 }
 
@@ -373,6 +385,7 @@ int main(int argc, char** argv) {
     fc_shm.shm_vision_target = prefix + "vision";
     fc_shm.shm_module_id = prefix + "module_id";
     fc_shm.shm_mavlink_hb = prefix + "hb_fc";
+    fc_shm.shm_battery_status = prefix + "battery";
     const std::string ov_shm = prefix + "emg_override";
     const std::string sd_hb_shm = prefix + "hb_sd";
 
@@ -423,6 +436,7 @@ int main(int argc, char** argv) {
     std::snprintf(sd_cfg.shm_mavlink_hb, sizeof(sd_cfg.shm_mavlink_hb), "%s", sd_hb_shm.c_str());
     sd_cfg.enable_hw_watchdog = 0U;
     sd_cfg.enable_uart_takeover = 0U;
+    sd_cfg.allow_sitl_no_hw_watchdog = 1U;
     gokay_safetyd_ctx_t sd_ctx{};
     if (gokay_safetyd_init(&sd_ctx, &sd_cfg) != 0) {
         std::fprintf(stderr, "[GOKAY-C++20] C11 gokay_safetyd baslatilamadi.\n");
@@ -445,6 +459,7 @@ int main(int argc, char** argv) {
     br_shm.shm_final_cmd = fc_shm.shm_final_cmd;
     br_shm.shm_emg_override = ov_shm;
     br_shm.shm_mavlink_hb = prefix + "hb_bridge";
+    br_shm.shm_battery_status = prefix + "battery";
     if (!bridge.open_shm(br_shm, false)) {
         std::fprintf(stderr, "[GOKAY-C++20] Bridge SHM baglantisi acilamadi.\n");
         gokay_safetyd_shutdown(&sd_ctx, 1);
@@ -520,6 +535,11 @@ int main(int argc, char** argv) {
     ca_cfg.base_score_min = 85.0f;
     ca_cfg.base_score_max = 150.0f;
     CollisionAvoidanceController collision_avoid(ca_cfg);
+    EntrapmentConfig trap_cfg{};
+    trap_cfg.stop_distance_m = ca_cfg.stop_distance_m;
+    trap_cfg.a_fren_mps2 = ca_cfg.a_fren_mps2;
+    EntrapmentDetector entrapment_det(trap_cfg);
+    LandedDetector landed_det;
     PilotOverrideController pilot_override;
 
     PrecisionLandingConfig land_cfg{};
@@ -571,7 +591,11 @@ int main(int argc, char** argv) {
     });
 
     std::printf(
+        "\n%s\n"
+        "[GOKAY-C++20] NOTICE: SITL simulation is NOT hardware validation (static trees, synthetic vision, "
+        "no physical WDT, no UART takeover, synthetic payload ack).\n"
         "[GOKAY-C++20] ArduPilot SITL HEARTBEAT bekleniyor (MAVLink UDP %u | YKI Bind 0.0.0.0:%u | VDS -> %s:%u | RF -> %s:%u)...\n",
+        kSitlRealismTag,
         args.mavlink_port,
         gcs->bound_port(),
         args.vds_host.empty() ? "KAPALI" : args.vds_host.c_str(),
@@ -602,7 +626,19 @@ int main(int argc, char** argv) {
     RawTerminalGuard raw_tty(interactive_tty);
 
     double prev_alt_obs = 0.0;
+    double prev_n_obs = 0.0;
+    double prev_e_obs = 0.0;
+    double est_vx_body = 0.0;
+    double est_vy_body = 0.0;
     uint64_t prev_alt_ns = start_wall_ns;
+    auto ca_approach_vel = [&](float cmd_vx, float cmd_vy) noexcept -> std::pair<float, float> {
+        const float obs_spd = static_cast<float>(std::hypot(est_vx_body, est_vy_body));
+        const float cmd_spd = std::hypot(cmd_vx, cmd_vy);
+        if (obs_spd >= cmd_spd) {
+            return {static_cast<float>(est_vx_body), static_cast<float>(est_vy_body)};
+        }
+        return {cmd_vx, cmd_vy};
+    };
     uint64_t last_cmd_action_ns = 0ULL;
     uint64_t last_liftoff_ns = 0ULL;
     uint64_t manual_takeoff_start_ns = 0ULL;
@@ -610,6 +646,15 @@ int main(int argc, char** argv) {
     uint64_t last_print_ns = 0ULL;
     uint64_t seq_ctr = 0ULL;
     uint32_t rf_tick = 0U;
+    bool logged_sim_battery_fallback = false;
+    bool logged_live_battery = false;
+    bool nav_overridden_by_gcs = false;
+    uint64_t override_resume_ms_obs = 0ULL;
+    bool pilot_climb_requested = false;
+    EntrapmentStatus entrapment_st{};
+    EntrapmentState prev_entrapment_state = EntrapmentState::Clear;
+    float prev_pilot_stick_vx = 0.0f;
+    float prev_pilot_stick_vy = 0.0f;
 
     auto start_autonomous_mission = [&](uint64_t now_ns) {
         if (mission_completed_once || payload_confirmed) {
@@ -622,9 +667,13 @@ int main(int argc, char** argv) {
         }
         configure_nav_route(nav, args, current_algo);
         collision_avoid.reset();
+        entrapment_det.reset();
+        landed_det.reset();
         landing.reset();
         vision_runner.verifier().reset();
         pilot_override.clear();
+        nav_overridden_by_gcs = false;
+        override_resume_ms_obs = 0ULL;
         manual_disarmed = false;
         manual_airborne = false;
         payload_confirmed = false;
@@ -650,6 +699,8 @@ int main(int argc, char** argv) {
         manual_disarmed = !bridge.autopilot_armed();
         manual_airborne = (uav_alt_obs >= 0.45);
         pilot_override.clear();
+        nav_overridden_by_gcs = false;
+        override_resume_ms_obs = 0ULL;
         ctrl_mode = SitlControlMode::ManualControl;
         std::printf("\n[+] MANUEL KONTROL MODU AKTIF (GokayNavControl Mobil / AIKamera | Motor ARM/DISARM & Gaz Hazir)\n");
         print_telemetry_header();
@@ -678,6 +729,36 @@ int main(int argc, char** argv) {
         const GpsRtk raw_gps = bridge.last_gps_slot();
         const MotorImu raw_mot = bridge.last_motor_slot();
         const RadarAlt raw_rad = bridge.last_radar_slot();
+        const BridgeBatteryTelemetry raw_bat = bridge.last_battery();
+
+        float eff_bat_v = 49.2f;
+        float eff_bat_a = 1.2f;
+        float eff_bat_rem_pct = 95.0f;
+        float eff_bat_pdb_temp_c = 25.0f;
+        const bool bat_is_live = raw_bat.valid;
+        if (bat_is_live) {
+            eff_bat_v = raw_bat.voltage_v;
+            eff_bat_a = raw_bat.current_a;
+            eff_bat_rem_pct = raw_bat.remaining_pct;
+            eff_bat_pdb_temp_c = raw_bat.pdb_temp_c;
+            if (!logged_live_battery) {
+                logged_live_battery = true;
+                std::printf(
+                    "[GOKAY-C++20] Live MAVLink SYS_STATUS battery telemetry received (%.2f V, %.1f%%, %.1f A).\n",
+                    eff_bat_v,
+                    eff_bat_rem_pct,
+                    eff_bat_a);
+                std::fflush(stdout);
+            }
+        } else if (!logged_sim_battery_fallback) {
+            logged_sim_battery_fallback = true;
+            std::printf(
+                "[GOKAY-C++20] [SIMULATED] No live MAVLink SYS_STATUS battery yet; using simulated fallback (%.1f V, %.0f%%) until SYS_STATUS arrives.\n",
+                eff_bat_v,
+                eff_bat_rem_pct);
+            std::fflush(stdout);
+        }
+        core->update_battery_status(eff_bat_v, eff_bat_a, eff_bat_rem_pct, eff_bat_pdb_temp_c);
 
         uav_n_obs = static_cast<double>(raw_gps.north_mm) / 1000.0;
         uav_e_obs = static_cast<double>(raw_gps.east_mm) / 1000.0;
@@ -687,14 +768,44 @@ int main(int argc, char** argv) {
 
         const double dt_alt = std::max(0.02, static_cast<double>(now_ns - prev_alt_ns) / 1e9);
         const double est_vz_ned = -(uav_alt_obs - prev_alt_obs) / dt_alt;
+        const double raw_vn = (uav_n_obs - prev_n_obs) / dt_alt;
+        const double raw_ve = (uav_e_obs - prev_e_obs) / dt_alt;
+        if (std::hypot(raw_vn, raw_ve) <= 15.0) {
+            const double c_y = std::cos(uav_yaw_obs);
+            const double s_y = std::sin(uav_yaw_obs);
+            const double raw_vx_body = raw_vn * c_y + raw_ve * s_y;
+            const double raw_vy_body = -raw_vn * s_y + raw_ve * c_y;
+            est_vx_body = 0.65 * est_vx_body + 0.35 * raw_vx_body;
+            est_vy_body = 0.65 * est_vy_body + 0.35 * raw_vy_body;
+        }
         prev_alt_obs = uav_alt_obs;
+        prev_n_obs = uav_n_obs;
+        prev_e_obs = uav_e_obs;
         prev_alt_ns = now_ns;
         ++seq_ctr;
 
-        if (!bridge.autopilot_armed()) {
-            manual_airborne = false;
-        } else if (uav_alt_obs >= 0.80) {
-            manual_airborne = true;
+        const float raw_thr_pct = static_cast<float>(raw_mot.throttle_cpct) / 100.0f;
+        const bool climb_cmd_active =
+            pilot_climb_requested ||
+            (pilot_override.is_override_active(now_ns) &&
+             pilot_override.evaluate(now_ns).vz_mps < -0.15f);
+        const LandedStatus landed_st = landed_det.update(
+            static_cast<float>(uav_alt_obs),
+            static_cast<float>(est_vz_ned),
+            raw_thr_pct,
+            bridge.autopilot_armed(),
+            climb_cmd_active,
+            false,
+            now_ns);
+        manual_airborne = landed_st.is_airborne;
+        if (ctrl_mode == SitlControlMode::ManualControl && landed_st.should_auto_disarm &&
+            bridge.autopilot_armed()) {
+            (void)bridge.send_arm(false, false);
+            manual_disarmed = true;
+            pilot_override.clear();
+            std::printf("\n[+] Inis algilandi (alt=%.2f m) -> Otomatik DISARM uygulandi.\n",
+                        uav_alt_obs);
+            std::fflush(stdout);
         }
 
         // Request MAVLink streams once ArduPilot connects
@@ -707,31 +818,72 @@ int main(int argc, char** argv) {
             intervals_sent = true;
         }
 
-        // Compute simulated 3D Gazebo tree distances -> 0x08 LidarScan
+        // Compute simulated 3D Gazebo tree distances -> 0x08 LidarScan + 72-sector multi-obstacle array
         LidarScan lid{};
         lid.seq = seq_ctr;
         lid.timestamp_ns = now_ns;
+        ObstacleSectorArray tree_sectors{};
+        tree_sectors.count = ObstacleSectorArray::kMaxSectors;
+        tree_sectors.max_range_m = 30.0f;
+        tree_sectors.timestamp_ns = now_ns;
+        tree_sectors.distances_m.fill(31.0f);
+        tree_sectors.obstacle_ids.fill(-1);
+        for (std::size_t bi = 0U; bi < ObstacleSectorArray::kMaxSectors; ++bi) {
+            const float az_deg = -180.0f + static_cast<float>(bi) * 5.0f;
+            tree_sectors.azimuth_rad[bi] = static_cast<float>(az_deg * (kPi / 180.0));
+        }
+        bool any_tree_sector_valid = false;
+        int32_t nearest_tree_id = -1;
         double nearest_tree_dist_m = 999.0;
         const char* nearest_tree_name = "TEMIZ";
         double nearest_dn = 999.0;
         double nearest_de = 0.0;
-        for (const auto& t : kGazeboTrees) {
+        const double cos_yaw = std::cos(uav_yaw_obs);
+        const double sin_yaw = std::sin(uav_yaw_obs);
+        for (std::size_t ti = 0U; ti < kGazeboTrees.size(); ++ti) {
+            const auto& t = kGazeboTrees[ti];
+            if (uav_alt_obs > t.height_m + 1.5) {
+                continue;
+            }
             const double dn = t.north_m - uav_n_obs;
             const double de = t.east_m - uav_e_obs;
-            const double edge_dist = std::max(0.15, std::hypot(dn, de) - t.canopy_radius_m);
-            if (uav_alt_obs <= t.height_m + 1.5 && edge_dist < nearest_tree_dist_m) {
+            const double center_dist = std::hypot(dn, de);
+            const double edge_dist = std::max(0.15, center_dist - t.canopy_radius_m);
+            if (edge_dist < nearest_tree_dist_m) {
                 nearest_tree_dist_m = edge_dist;
                 nearest_tree_name = t.name;
+                nearest_tree_id = static_cast<int32_t>(ti) + 1;
                 nearest_dn = dn;
                 nearest_de = de;
             }
+            if (edge_dist < 30.0) {
+                any_tree_sector_valid = true;
+                const double fx_t = dn * cos_yaw + de * sin_yaw;
+                const double ry_t = -dn * sin_yaw + de * cos_yaw;
+                const double tree_az = std::atan2(ry_t, fx_t);
+                const double half_ang =
+                    (center_dist <= t.canopy_radius_m + 0.05)
+                        ? kPi
+                        : std::asin(std::clamp(t.canopy_radius_m / center_dist, 0.0, 1.0));
+                for (std::size_t bi = 0U; bi < ObstacleSectorArray::kMaxSectors; ++bi) {
+                    double diff = static_cast<double>(tree_sectors.azimuth_rad[bi]) - tree_az;
+                    while (diff > kPi) diff -= 2.0 * kPi;
+                    while (diff < -kPi) diff += 2.0 * kPi;
+                    if (std::abs(diff) <= half_ang + (4.0 * kPi / 180.0)) {
+                        const float d_f = static_cast<float>(edge_dist);
+                        if (d_f < tree_sectors.distances_m[bi]) {
+                            tree_sectors.distances_m[bi] = d_f;
+                            tree_sectors.obstacle_ids[bi] = static_cast<int32_t>(ti) + 1;
+                        }
+                    }
+                }
+            }
         }
+        tree_sectors.valid = any_tree_sector_valid;
         if (nearest_tree_dist_m < 30.0) {
-            const double c = std::cos(uav_yaw_obs);
-            const double s = std::sin(uav_yaw_obs);
             const double scale = nearest_tree_dist_m / std::max(0.1, std::hypot(nearest_dn, nearest_de));
-            const double fx = (nearest_dn * c + nearest_de * s) * scale;
-            const double ry = (-nearest_dn * s + nearest_de * c) * scale;
+            const double fx = (nearest_dn * cos_yaw + nearest_de * sin_yaw) * scale;
+            const double ry = (-nearest_dn * sin_yaw + nearest_de * cos_yaw) * scale;
             lid.min_dist_mm = static_cast<int32_t>(std::llround(nearest_tree_dist_m * 1000.0));
             lid.obs_x_mm = static_cast<int32_t>(std::llround(fx * 1000.0));
             lid.obs_y_mm = static_cast<int32_t>(std::llround(ry * 1000.0));
@@ -822,7 +974,12 @@ int main(int argc, char** argv) {
         }
 
         // Helper: stream 10 Hz telemetry snapshot to YKI & VDS
-        auto send_yki_snap = [&](MissionPhase ph, float vx_obs, float vy_obs, float vz_obs) {
+        auto send_yki_snap = [&](MissionPhase ph,
+                                 float vx_obs,
+                                 float vy_obs,
+                                 float vz_obs,
+                                 ControlAuthority ctrl_auth = ControlAuthority::AutonomousNav,
+                                 uint16_t resume_ms = 0U) {
             if ((seq_ctr % 5ULL) == 0ULL && gcs->is_open()) {
                 GcsTelemetrySnapshot snap{};
                 snap.time_usec = now_ns / 1000ULL;
@@ -848,12 +1005,18 @@ int main(int argc, char** argv) {
                 snap.heading_deg = static_cast<int16_t>(mot.yaw_cdeg / 100U);
                 snap.heading_cdeg = mot.yaw_cdeg;
                 snap.throttle_pct = mot.throttle_cpct / 100U;
-                snap.battery_mv = 49200U;
-                snap.battery_remaining_pct = 95;
+                snap.battery_mv = static_cast<uint16_t>(
+                    std::clamp(eff_bat_v * 1000.0f, 0.0f, 65535.0f));
+                snap.current_ca = static_cast<int16_t>(
+                    std::clamp(eff_bat_a * 100.0f, -32768.0f, 32767.0f));
+                snap.battery_remaining_pct = static_cast<int8_t>(
+                    std::clamp(eff_bat_rem_pct, -1.0f, 100.0f));
                 snap.armed = bridge.autopilot_armed();
                 snap.custom_mode = bridge.autopilot_custom_mode();
                 snap.phase = ph;
                 snap.module_mode = core->profile_manager().active_mode();
+                snap.control_authority = ctrl_auth;
+                snap.override_resume_ms = resume_ms;
                 (void)gcs->send_telemetry(snap);
             }
         };
@@ -890,7 +1053,7 @@ int main(int argc, char** argv) {
                             return ok ? 0U : 4U;
                         }
                         case GOKAY_MAV_CMD_NAV_TAKEOFF: {
-                            if (manual_airborne || uav_alt_obs >= 0.45) {
+                            if (uav_alt_obs >= 0.45) {
                                 ctrl_mode = SitlControlMode::ManualControl;
                                 manual_disarmed = false;
                                 manual_airborne = true;
@@ -900,6 +1063,7 @@ int main(int argc, char** argv) {
                                 std::fflush(stdout);
                                 return 0U;
                             }
+                            manual_airborne = false;
                             const float req_alt =
                                 (c.param7 > 0.5f) ? std::clamp(c.param7, 1.5f, 30.0f) : 5.0f;
                             const bool from_menu = (ctrl_mode == SitlControlMode::StandbyMenu);
@@ -1048,8 +1212,14 @@ int main(int argc, char** argv) {
                         any_input && bridge.autopilot_custom_mode() != GOKAY_COPTER_MODE_GUIDED) {
                         (void)bridge.send_set_mode(GOKAY_COPTER_MODE_GUIDED);
                     }
+                    if (ctrl_mode == SitlControlMode::AutonomousMission &&
+                        any_input &&
+                        bridge.autopilot_custom_mode() != GOKAY_COPTER_MODE_GUIDED) {
+                        (void)bridge.send_set_mode(GOKAY_COPTER_MODE_GUIDED);
+                    }
                     const bool hold_switch =
                         (ctrl_mode == SitlControlMode::ManualControl) && !manual_disarmed;
+                    pilot_climb_requested = (btn_climb || thr_norm > 0.15f);
                     pilot_override.set_stick_normalized(
                         pitch_norm, roll_norm, thr_norm, yaw_norm, hold_switch, now_ns);
                 });
@@ -1268,19 +1438,105 @@ int main(int argc, char** argv) {
                     pilot_override.set_stick_normalized(0.0f, 0.0f, 0.0f, 0.0f, true, now_ns);
                 }
 
-                // Active 3D Tree Collision Avoidance ALWAYS protects manual flight (85 -> 150 pts)
+                // Pass real altitude & throttle unless --sim-disable-ground-inhibit is explicitly requested
+                const float eff_alt =
+                    args.sim_disable_ground_inhibit ? static_cast<float>(std::max(uav_alt_obs, 0.65))
+                                                    : static_cast<float>(uav_alt_obs);
                 const float eff_thr =
-                    std::max(50.0f, static_cast<float>(mot.throttle_cpct) / 100.0f);
+                    args.sim_disable_ground_inhibit
+                        ? std::max(50.0f, static_cast<float>(mot.throttle_cpct) / 100.0f)
+                        : (static_cast<float>(mot.throttle_cpct) / 100.0f);
+                const float cur_vx = core->last_step_result().final_cmd.vx_mps;
+                const float cur_vy = core->last_step_result().final_cmd.vy_mps;
+                const auto [ca_vx, ca_vy] = ca_approach_vel(cur_vx, cur_vy);
+
                 AlgorithmCommand col_cmd = collision_avoid.evaluate(
                     lid,
-                    static_cast<float>(std::max(uav_alt_obs, 0.65)),
+                    tree_sectors.valid ? &tree_sectors : nullptr,
+                    eff_alt,
                     eff_thr,
-                    core->last_step_result().final_cmd.vx_mps,
-                    core->last_step_result().final_cmd.vy_mps,
+                    ca_vx,
+                    ca_vy,
                     now_ns);
 
                 AlgorithmCommand pilot_cmd = pilot_override.evaluate(now_ns);
                 pilot_cmd.base_score = 65.0f;
+
+                // Physical kinematic closing-speed limiter on pilot command
+                collision_avoid.limit_velocity_toward_obstacles(
+                    pilot_cmd.vx_mps, pilot_cmd.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
+
+                // Compute closing speed toward nearest obstacle for Unavoidable detection
+                float v_closing_obs = 0.0f;
+                if (lid.valid != 0U && lid.min_dist_mm > 0 && lid.min_dist_mm < 90000) {
+                    const float nrm = std::hypot(static_cast<float>(lid.obs_x_mm),
+                                                 static_cast<float>(lid.obs_y_mm));
+                    if (nrm > 1.0f) {
+                        v_closing_obs = (cur_vx * static_cast<float>(lid.obs_x_mm) +
+                                         cur_vy * static_cast<float>(lid.obs_y_mm)) / nrm;
+                    }
+                }
+                const float stick_delta = std::hypot(
+                    pilot_cmd.vx_mps - prev_pilot_stick_vx, pilot_cmd.vy_mps - prev_pilot_stick_vy);
+                const bool pilot_responded = (stick_delta > 0.25f) && (std::hypot(pilot_cmd.vx_mps, pilot_cmd.vy_mps) > 0.15f);
+                prev_pilot_stick_vx = pilot_cmd.vx_mps;
+                prev_pilot_stick_vy = pilot_cmd.vy_mps;
+
+                EntrapmentSample esamp{};
+                esamp.timestamp_ns = now_ns;
+                esamp.north_m = static_cast<float>(uav_n_obs);
+                esamp.east_m = static_cast<float>(uav_e_obs);
+                esamp.ca_vx_mps = col_cmd.vx_mps;
+                esamp.ca_vy_mps = col_cmd.vy_mps;
+                esamp.ca_active = (col_cmd.base_score > 0.0f);
+                esamp.has_obstacle = (nearest_tree_dist_m < 30.0);
+                esamp.nearest_obstacle_id = nearest_tree_id;
+                esamp.nearest_dist_m = static_cast<float>(nearest_tree_dist_m);
+                esamp.v_closing_mps = v_closing_obs;
+                esamp.pilot_responded = pilot_responded;
+                entrapment_st = entrapment_det.update(esamp);
+
+                if (entrapment_st.state == EntrapmentState::Trapped &&
+                    prev_entrapment_state != EntrapmentState::Trapped) {
+                    std::printf("\n[!] UYARI: ENGEL ARASINDA SIKISTI! (diag=%.2fm, avgCA=%.2fm/s, sw=%u)\n",
+                                entrapment_st.window_box_diag_m,
+                                entrapment_st.avg_ca_speed_mps,
+                                entrapment_st.id_switches);
+                    std::fflush(stdout);
+                    if (gcs->is_open()) {
+                        (void)gcs->send_status_text(4U, "GOKAY UYARI: ENGEL ARASINDA SIKISTI");
+                    }
+                    if (blackbox.is_running()) {
+                        BlackboxSafetyEvent sev{};
+                        sev.timestamp_ms = static_cast<double>(now_ns) * 1e-6;
+                        sev.severity = "WARNING";
+                        sev.event_code = "CA_ENTRAPMENT";
+                        sev.description = "ENGEL ARASINDA SIKISTI (CA lokal minimum / ID salinimi)";
+                        (void)blackbox.enqueue_safety_event(std::move(sev));
+                    }
+                }
+                prev_entrapment_state = entrapment_st.state;
+
+                // Escalation ladder when Trapped
+                if (entrapment_st.state == EntrapmentState::Trapped) {
+                    if (entrapment_st.action == EntrapmentAction::ControlledLand) {
+                        std::printf("\n[!] SIKISMA T_trap SURESI ASILDI -> KONTROLLU LAND BASLATILIYOR!\n");
+                        std::fflush(stdout);
+                        ctrl_mode = SitlControlMode::Landing;
+                        land_sent = false;
+                    } else if (entrapment_st.action == EntrapmentAction::AdvisoryPilotLimited) {
+                        // Advisory mode: let pilot steer out at capped <= 1 m/s without opposing push
+                        const float pspd = std::hypot(pilot_cmd.vx_mps, pilot_cmd.vy_mps);
+                        const float pmax = entrapment_det.config().advisory_pilot_max_speed_mps;
+                        if (pspd > pmax && pspd > 1e-4f) {
+                            pilot_cmd.vx_mps *= (pmax / pspd);
+                            pilot_cmd.vy_mps *= (pmax / pspd);
+                        }
+                        collision_avoid.limit_velocity_toward_obstacles(
+                            pilot_cmd.vx_mps, pilot_cmd.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
+                        col_cmd.base_score = 0.0f;
+                    }
+                }
 
                 // Low-altitude floor cushion (prevents ground slam without locking flight)
                 if (manual_airborne && uav_alt_obs <= 0.60 && pilot_cmd.vz_mps > 0.0f) {
@@ -1289,15 +1545,12 @@ int main(int argc, char** argv) {
 
                 if (col_cmd.base_score > 0.0f) {
                     const bool critical_zone =
-                        nearest_tree_dist_m <= (static_cast<double>(ca_cfg.stop_distance_m) + 0.25);
+                        nearest_tree_dist_m <=
+                        (static_cast<double>(collision_avoid.last_effective_stop_m()) + 0.25);
                     col_cmd.vz_mps = pilot_cmd.vz_mps;
-                    if (critical_zone) {
-                        // Critical proximity: keep active retreat vector & pause pilot push-in
-                        col_cmd.braking_damping_factor = 0.65f;
+                    if (critical_zone || entrapment_st.action == EntrapmentAction::AutoEscapeGap) {
+                        col_cmd.braking_damping_factor = 0.0f;
                         pilot_cmd.base_score = 0.0f;
-                    } else {
-                        col_cmd.braking_damping_factor =
-                            std::max(col_cmd.braking_damping_factor, 0.40f);
                     }
                     core->submit_raw_command(col_cmd, now_ns);
                 } else {
@@ -1305,6 +1558,12 @@ int main(int argc, char** argv) {
                     core->submit_raw_command(col_cmd, now_ns);
                 }
                 core->submit_raw_command(pilot_cmd, now_ns);
+            } else {
+                // Ground/idle: inhibit CA and reset entrapment history cleanly
+                collision_avoid.reset();
+                entrapment_det.reset();
+                entrapment_st = EntrapmentStatus{};
+                prev_entrapment_state = EntrapmentState::Clear;
             }
             MissionInputs minp_man{};
             minp_man.is_armed = bridge.autopilot_armed();
@@ -1331,57 +1590,101 @@ int main(int argc, char** argv) {
             const auto vres = vision_runner.process_frame(
                 frame, static_cast<float>(std::max(0.2, uav_alt_obs)), 0.02f, now_ns);
 
-            if (pilot_override.is_override_active(now_ns)) {
-                core->submit_raw_command(pilot_override.evaluate(now_ns), now_ns);
+            const bool gcs_override_now =
+                (ctrl_mode == SitlControlMode::AutonomousMission) &&
+                pilot_override.is_override_active(now_ns);
+            if (!nav_overridden_by_gcs && gcs_override_now) {
+                nav_overridden_by_gcs = true;
+                std::printf(
+                    "\n[!] HARICI YKI KONTROLU DEVRALDI (OTONOM NAV DURAKLATILDI -> 2000 ms komut kesilirse kaldigi yerden devam)\n");
+                std::fflush(stdout);
+            } else if (nav_overridden_by_gcs && !gcs_override_now) {
+                nav_overridden_by_gcs = false;
+                nav.replan_from_position(static_cast<float>(uav_n_obs), static_cast<float>(uav_e_obs));
+                if (nav.has_current_waypoint()) {
+                    const auto wp = nav.current_waypoint();
+                    std::printf(
+                        "\n[+] YKI 2000 ms KESINTI -> OTONOM NAV KALDIGI YERDEN DEVAM: pos=(%.1f, %.1f) -> WP#%zu (%.1f, %.1f)\n",
+                        uav_n_obs, uav_e_obs, nav.current_index(), wp.north_m, wp.east_m);
+                } else {
+                    std::printf(
+                        "\n[+] YKI 2000 ms KESINTI -> KONUMDA ROTA TAMAMLANDI: pos=(%.1f, %.1f)\n",
+                        uav_n_obs, uav_e_obs);
+                }
+                std::fflush(stdout);
             }
 
-            // Submit 3D Tree Collision Avoidance (dynamic score 85 -> 150)
+            // Evaluate 3D Tree Collision Avoidance FIRST using observed body velocity so
+            // last_effective_stop_m() updates before speed-limiting pcmd/ncmd/lcmd.
+            const auto [auto_ca_vx, auto_ca_vy] = ca_approach_vel(
+                core->last_step_result().final_cmd.vx_mps,
+                core->last_step_result().final_cmd.vy_mps);
             const auto col_cmd = collision_avoid.evaluate(
                 lid,
+                tree_sectors.valid ? &tree_sectors : nullptr,
                 static_cast<float>(uav_alt_obs),
                 static_cast<float>(mot.throttle_cpct) / 100.0f,
-                core->last_step_result().final_cmd.vx_mps,
-                core->last_step_result().final_cmd.vy_mps,
+                auto_ca_vx,
+                auto_ca_vy,
                 now_ns);
             if (col_cmd.base_score > 0.0f) {
                 core->submit_raw_command(col_cmd, now_ns);
             }
 
+            if (gcs_override_now) {
+                override_resume_ms_obs = pilot_override.remaining_timeout_ms(now_ns);
+                auto pcmd = pilot_override.evaluate(now_ns);
+                collision_avoid.limit_velocity_toward_obstacles(
+                    pcmd.vx_mps, pcmd.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
+                core->submit_raw_command(pcmd, now_ns);
+            } else {
+                override_resume_ms_obs = 0ULL;
+            }
+
             bool req_act = false;
-            if (phase_now == MissionPhase::ReturnToHome || phase_now == MissionPhase::Rtl) {
+            if (gcs_override_now) {
+                // While external YKI commands are active (or within 2000 ms grace hold),
+                // keep NAV/Landing paused so autonomous guidance does not fight the pilot.
+            } else if (phase_now == MissionPhase::ReturnToHome || phase_now == MissionPhase::Rtl) {
                 nav.trigger_rtl();
-                core->submit_raw_command(
-                    nav.evaluate(static_cast<float>(uav_n_obs),
-                                 static_cast<float>(uav_e_obs),
-                                 static_cast<float>(uav_alt_obs),
-                                 yaw_rad,
-                                 now_ns),
-                    now_ns);
+                auto ncmd = nav.evaluate(static_cast<float>(uav_n_obs),
+                                         static_cast<float>(uav_e_obs),
+                                         static_cast<float>(uav_alt_obs),
+                                         yaw_rad,
+                                         now_ns);
+                collision_avoid.limit_velocity_toward_obstacles(
+                    ncmd.vx_mps, ncmd.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
+                core->submit_raw_command(ncmd, now_ns);
             } else if (phase_now == MissionPhase::PrecisionLanding || ctrl_mode == SitlControlMode::Landing) {
                 AlgorithmCommand hold{};
                 hold.timestamp_ns = now_ns;
                 hold.source = AlgorithmSourceId::AutonomousNav;
                 hold.base_score = 50.0f;
                 hold.vz_mps = 0.5f;
+                collision_avoid.limit_velocity_toward_obstacles(
+                    hold.vx_mps, hold.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
                 core->submit_raw_command(hold, now_ns);
             } else if (vres.verification.is_locked &&
                        (phase_now == MissionPhase::DescendAndAlign || phase_now == kPayloadExecutePhase)) {
-                const auto lcmd = landing.evaluate(
+                auto lcmd = landing.evaluate(
                     vres.shm_slot, static_cast<float>(uav_alt_obs), 0.02f,
                     current_mode, &core->profile_manager(), now_ns);
                 if (lcmd.request_payload_actuate && phase_now == kPayloadExecutePhase) {
                     req_act = true;
                     payload_confirmed = true;
                 }
+                collision_avoid.limit_velocity_toward_obstacles(
+                    lcmd.vx_mps, lcmd.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
                 core->submit_raw_command(lcmd, now_ns);
             } else {
-                core->submit_raw_command(
-                    nav.evaluate(static_cast<float>(uav_n_obs),
-                                 static_cast<float>(uav_e_obs),
-                                 static_cast<float>(uav_alt_obs),
-                                 yaw_rad,
-                                 now_ns),
-                    now_ns);
+                auto ncmd = nav.evaluate(static_cast<float>(uav_n_obs),
+                                         static_cast<float>(uav_e_obs),
+                                         static_cast<float>(uav_alt_obs),
+                                         yaw_rad,
+                                         now_ns);
+                collision_avoid.limit_velocity_toward_obstacles(
+                    ncmd.vx_mps, ncmd.vy_mps, lid, tree_sectors.valid ? &tree_sectors : nullptr);
+                core->submit_raw_command(ncmd, now_ns);
             }
 
             MissionInputs minp{};
@@ -1441,7 +1744,27 @@ int main(int argc, char** argv) {
                        ? MissionPhase::Idle
                        : MissionPhase::CruiseToTarget)
                 : fstep.phase;
-        send_yki_snap(telemetry_phase, fstep.final_cmd.vx_mps, fstep.final_cmd.vy_mps, fstep.final_cmd.vz_mps);
+        ControlAuthority active_authority = ControlAuthority::AutonomousNav;
+        if (fstep.final_cmd.watchdog_tripped != 0U || fstep.phase == MissionPhase::EmergencyHold) {
+            active_authority = ControlAuthority::SafetyFailsafe;
+        } else if (entrapment_st.state == EntrapmentState::Trapped ||
+                   entrapment_st.state == EntrapmentState::Unavoidable) {
+            active_authority = ControlAuthority::CollisionAvoidance;
+        } else if (static_cast<AlgorithmSourceId>(fstep.final_cmd.dominant_source_id) ==
+                   AlgorithmSourceId::CollisionAvoidance) {
+            active_authority = ControlAuthority::CollisionAvoidance;
+        } else if (nav_overridden_by_gcs) {
+            active_authority = ControlAuthority::ExternalGcsOverride;
+        } else if (ctrl_mode == SitlControlMode::ManualControl) {
+            active_authority = ControlAuthority::ManualMode;
+        }
+        send_yki_snap(
+            telemetry_phase,
+            fstep.final_cmd.vx_mps,
+            fstep.final_cmd.vy_mps,
+            fstep.final_cmd.vz_mps,
+            active_authority,
+            static_cast<uint16_t>(std::min<uint64_t>(override_resume_ms_obs, 65535ULL)));
 
         if ((seq_ctr % 10ULL) == 0ULL && blackbox.is_running()) {
             const auto dom_sv = to_string(static_cast<AlgorithmSourceId>(fstep.final_cmd.dominant_source_id));
@@ -1458,30 +1781,49 @@ int main(int argc, char** argv) {
             aud.north_m = uav_n_obs;
             aud.east_m = uav_e_obs;
             aud.obstacle_dist_m = nearest_tree_dist_m;
+            aud.battery_v = static_cast<double>(eff_bat_v);
             (void)blackbox.enqueue_decision_audit(std::move(aud));
         }
 
         if (now_ns - last_print_ns >= 350'000'000ULL) {
             last_print_ns = now_ns;
             std::string_view phase_sv = fsm_phase_name(fstep.phase);
-            if (ctrl_mode == SitlControlMode::ManualControl) {
+            if (entrapment_st.state == EntrapmentState::Trapped) {
+                phase_sv = "CA_TRAPPED";
+            } else if (entrapment_st.state == EntrapmentState::Unavoidable) {
+                phase_sv = "CA_UNAVOIDABLE";
+            } else if (ctrl_mode == SitlControlMode::ManualControl) {
                 phase_sv = !bridge.autopilot_armed()
                                ? "MANUAL_IDLE"
                                : (manual_airborne ? "MANUAL_FLIGHT" : "MANUAL_GROUND");
             }
             const auto dom_sv = to_string(static_cast<AlgorithmSourceId>(fstep.final_cmd.dominant_source_id));
             const auto mod_sv = to_string(core->profile_manager().active_mode());
-            const char* mode_tag = (ctrl_mode == SitlControlMode::ManualControl)
-                                       ? (bridge.autopilot_armed() ? "MANUEL [ARMED]" : "MANUEL [DISARM]")
-                                       : algo_label(current_algo);
+            char mode_tag_buf[24]{};
+            const char* mode_tag = nullptr;
+            if (ctrl_mode == SitlControlMode::ManualControl) {
+                mode_tag = bridge.autopilot_armed() ? "MANUEL [ARMED]" : "MANUEL [DISARM]";
+            } else if (nav_overridden_by_gcs) {
+                std::snprintf(mode_tag_buf, sizeof(mode_tag_buf), "EXT-YKI %.1fs",
+                              static_cast<double>(override_resume_ms_obs) / 1000.0);
+                mode_tag = mode_tag_buf;
+            } else {
+                mode_tag = algo_label(current_algo);
+            }
             char tree_buf[24]{};
             if (nearest_tree_dist_m < 30.0) {
                 std::snprintf(tree_buf, sizeof(tree_buf), "%s %.1fm", nearest_tree_name, nearest_tree_dist_m);
             } else {
                 std::snprintf(tree_buf, sizeof(tree_buf), "TEMIZ");
             }
+            char bat_buf[24]{};
+            std::snprintf(bat_buf,
+                          sizeof(bat_buf),
+                          "%s%.1fV",
+                          bat_is_live ? "LIVE:" : "SIM:",
+                          eff_bat_v);
             std::printf(
-                "%5.1fs | %5.2fm | [%+6.2f,%+6.2f] | %-15s | %-12s | %-17.*s | %-16.*s | %.*s\n",
+                "%5.1fs | %5.2fm | [%+6.2f,%+6.2f] | %-15s | %-12s | %-17.*s | %-16.*s | %-5.*s | %-12s\n",
                 static_cast<double>(now_ns - start_wall_ns) / 1e9,
                 uav_alt_obs,
                 uav_n_obs,
@@ -1490,7 +1832,8 @@ int main(int argc, char** argv) {
                 tree_buf,
                 static_cast<int>(dom_sv.size()), dom_sv.data(),
                 static_cast<int>(phase_sv.size()), phase_sv.data(),
-                static_cast<int>(mod_sv.size()), mod_sv.data());
+                static_cast<int>(mod_sv.size()), mod_sv.data(),
+                bat_buf);
             std::fflush(stdout);
         }
     }

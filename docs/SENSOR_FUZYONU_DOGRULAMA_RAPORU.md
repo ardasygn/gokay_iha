@@ -1,11 +1,18 @@
 # Çoklu Sensör Füzyonu, Saat Kayması ve Kalibrasyon Doğrulama Raporu
 
+> [!IMPORTANT]
+> **Aktif Native C++20 Karşılığı, BOM Gerçekliği ve Arşiv Notu:**
+> - **Aktif Kod Tabanı:** Zaman eşleyici ve hacimsel merkez dönüşüm motorunun aktif C++20 implementasyonu [time_sync.hpp](../cpp/include/gokay/time_sync.hpp), [time_sync.cpp](../cpp/src/core/time_sync.cpp), [centroid_tf.hpp](../cpp/include/gokay/centroid_tf.hpp), [centroid_tf.cpp](../cpp/src/core/centroid_tf.cpp), [rangefinder_uart.cpp](../cpp/src/sensors/rangefinder_uart.cpp) ve [telemetry_sensors.cpp](../cpp/src/sensors/telemetry_sensors.cpp) içindedir ve `ctest` (`test_time_sync_tf`, `test_sensors`, `test_sitl_hil`) ile **SITL / Birim Testi** düzeyinde doğrulanmıştır.
+> - **Donanım BOM Uyumu:** Güncel BOM'da ([PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx)) **Holybro ZED-F9P RTK GPS**, **Benewake TFmini-S/TF02-Pro** *(tek nokta mesafe ölçer — 360°/3B LiDAR DEĞİLDİR)*, **HereFlow/PMW3901** ve **RPi Camera Module 3 (IMX708 `66°×41°`)** bulunur; **24 GHz mmWave radar, 360°/3B LiDAR ve FLIR Lepton BOM'da yoktur**.
+> - **Tarihsel v1 Python Kaydı (`eski-python-ilk-mimari`):** Aşağıdaki Bölüm 2–3'te referans verilen `core/time_synchronizer.py`, `core/centroid_tf.py`, `scripts/verify_sensor_fusion.py` ve `tests/fixtures/gazebo_sitl_fusion_trace.jsonl` dosyaları eski v1 Python prototipine aittir ve aktif native dalından kaldırılarak **`eski-python-ilk-mimari`** dalında arşivlenmiştir.
+> - **Fiziksel Donanım Durumu:** Fiziksel Pixhawk 6C + ZED-F9P + TFmini-S/TF02-Pro + HereFlow + IMX708 lever-arm/kalibrasyon doğrulaması **Gerçek Donanım Gerekli (Pervanesiz Masaüstü Testi Bekleniyor)** durumundadır.
+
 ## 1. Doğrulama Kapsamı ve Veri Kaynağı (Dürüst Beyan)
 
-Bu çalışma; **GÖKAY İHA** zaman eşleyici (`core/time_synchronizer.py`) ve hacimsel merkez geometrik dönüşüm motorunun (`core/centroid_tf.py`) farklı sensör saat kaymaları (`clock drift/offset`), fiziksel montaj kolu (`lever-arm`), statik kalibrasyon ofsetleri (`SensorCalibrationBiases`) ve paket kaybı altındaki davranışını **nicel verilerle** doğrular.
+Bu rapor; zaman eşleyici ve hacimsel merkez geometrik dönüşüm algoritmasının farklı sensör saat kaymaları (`clock drift/offset`), fiziksel montaj kolu (`lever-arm`), statik kalibrasyon ofsetleri (`SensorCalibrationBiases`) ve paket kaybı altındaki davranışını **Gazebo + SITL** üzerinde nicel olarak belgelemiş tarihsel v1 Python doğrulama tabanını ve bunun aktif C++20 karşılığını kayıt altına alır.
 
-> [!IMPORTANT]
-> **Veri Kaynağı Beyanı:** Bu rapordaki doğrulama ölçümleri **fiziksel bir açık-hava saha uçuşundan değil**, kaydedilmiş **Gazebo Harmonic + ArduPilot SITL** 3B fizik uçuş veritabanından (`storage/logs/gokay_gazebo_flight.db`) çıkarılan ve Git üzerinde izlenen **200 manevra karesi** (`tests/fixtures/gazebo_sitl_fusion_trace.jsonl`) üzerine deterministik (`seed=42`) olarak enjekte edilen asenkron saat kayması, kalibrasyon sapması ve paket kaybı senaryolarından elde edilmiştir. Fiziksel uçuş veya masaüstü donanım kayıtları (`.db`) alındıktan sonra aynı boru hattı `BlackBoxSqlLogger.replay()` üzerinden birebir yeniden oynatılabilir.
+> [!NOTE]
+> **Veri Kaynağı Beyanı (SITL Kaydı — Gerçek Uçuş Değil):** Bölüm 3'teki nicel ölçümler **fiziksel bir açık-hava saha uçuşundan değil**, eski v1 Python dönemindeki kaydedilmiş **Gazebo Harmonic + ArduPilot SITL** 3B fizik uçuş veritabanından çıkarılan **200 manevra karesi** üzerine deterministik (`seed=42`) olarak enjekte edilen asenkron saat kayması, kalibrasyon sapması ve paket kaybı senaryolarından elde edilmiştir (`eski-python-ilk-mimari` dalı). Aktif C++20 `TimeSynchronizer` ve `CentroidTransformEngine` aynı matematiksel modeli ve `40 ms` skew toleransını uygular.
 
 ### Kullanılan Gazebo + SITL Manevra İzi Özellikleri
 - **Kaynak Aralığı:** `storage/logs/gokay_gazebo_flight.db` (`bundle_id` `850..1950` arasından `200` örnek kare, `49000.69 ms .. 146373.906 ms`, toplam `~97.4 s` manevra süresi).
@@ -70,22 +77,14 @@ Bu çalışma; **GÖKAY İHA** zaman eşleyici (`core/time_synchronizer.py`) ve 
 
 ---
 
-## 4. Tekrar Üretilebilirlik ve Saha Kaydı Replay Komutları
+## 4. Aktif Native C++20 Doğrulama Komutları ve Arşiv Referansı
 
-Sentetik hata enjeksiyonlu Gazebo+SITL sensör füzyonu doğrulamasını çalıştırmak için:
-
-```bash
-python scripts/verify_sensor_fusion.py
-```
-
-Mevcut Gazebo veritabanını veya **gerçek saha uçuşundan alınan herhangi bir SQLite `.db` kaydını** yeniden oynatarak saat kayması / paket eşleme istatistiklerini doğrulamak için:
+Aktif C++20 zaman eşleme, hacimsel merkez (`CentroidTF`, IMX708 `66°×41°`), TFmini-S/TF02-Pro / ZED-F9P / HereFlow sensör sürücüleri ve SITL/HIL doğrulamasını çalıştırmak için:
 
 ```bash
-python scripts/verify_sensor_fusion.py --replay-db storage/logs/gokay_gazebo_flight.db
+cmake -S . -B build -DGOKAY_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build -R "test_time_sync_tf|test_sensors|test_sitl_hil" --output-on-failure
 ```
 
-Birim test doğrulamasını çalıştırmak için (`test_07` ve `test_08` dahil):
-
-```bash
-python -B -m unittest discover -s tests -v
-```
+*(Not: Bölüm 3'teki tarihsel v1 Python replay/enjekte senaryo betiği `scripts/verify_sensor_fusion.py` ve eski `unittest` test paketi yalnızca **`eski-python-ilk-mimari`** dalında arşivlenmiştir. Fiziksel donanım kalibrasyon ve bench doğrulaması için [GERCEK_DONANIM_DOGRULAMA_REHBERI.md](./GERCEK_DONANIM_DOGRULAMA_REHBERI.md) ve [SAHA_TEST_PLANI.md](./SAHA_TEST_PLANI.md) belgelerine bakınız.)*

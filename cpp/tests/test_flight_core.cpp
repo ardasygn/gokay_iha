@@ -29,6 +29,7 @@ FlightCoreShmConfig make_shm_cfg(const std::string& p) {
     c.shm_vision_target = p + "_vis";
     c.shm_module_id = p + "_mod";
     c.shm_mavlink_hb = p + "_hb";
+    c.shm_battery_status = p + "_bat";
     return c;
 }
 
@@ -43,6 +44,7 @@ void cleanup_shm_cfg(const FlightCoreShmConfig& c) {
     unlink_shm_object(c.shm_vision_target);
     unlink_shm_object(c.shm_module_id);
     unlink_shm_object(c.shm_mavlink_hb);
+    unlink_shm_object(c.shm_battery_status);
 }
 
 SyncedSensorBundle make_nominal_bundle(uint64_t ts_ns,
@@ -551,6 +553,332 @@ TEST(FlightCoreTest, EmptyAndStaleVision30sNeverBlocksAndMaintainsConstantCadenc
     rad_w.close(true);
     mot_w.close(true);
     vis_w.close(true);
+    cleanup_shm_cfg(shm_cfg);
+}
+
+TEST(FlightCoreTest, SafetySupervisorBundleNullptrAndHealthNullptrFailClosed) {
+    ModuleProfileManager profiles;
+    ASSERT_EQ(profiles.select_mode(ModuleMode::Mode1, false), ModeChangeResult::Accepted);
+    SystemFaultMonitor faults;
+    SafetySupervisor sup(profiles, faults, nullptr);
+
+    const uint64_t t = 5'000'000'000ULL;
+    FlightCommand raw{};
+    raw.vx_mps = 20.0f;
+    raw.vy_mps = 0.0f;
+    raw.vz_mps = -10.0f;
+    raw.yaw_rate_dps = 120.0f;
+    raw.dominant_source_id = static_cast<uint8_t>(AlgorithmSourceId::PilotOverride);
+    raw.mission_phase = static_cast<uint8_t>(MissionPhase::CruiseToTarget);
+
+    // 1. bundle == nullptr MUST STILL enforce degraded speed, climb, descent, yaw clamps & deny payload
+    SupervisorInputContext ctx_null{};
+    ctx_null.bundle = nullptr;
+    ctx_null.health = nullptr;
+    ctx_null.safetyd_link_ok = true;
+    ctx_null.mavlink_connected = true;
+    ctx_null.is_armed = true;
+    ctx_null.geofence_ok = true;
+    ctx_null.payload_act_requested = true;
+    ctx_null.requested_actuator_mask = kGasPump;
+    ctx_null.now_ns = t;
+
+    const auto clamped = sup.enforce(raw, ctx_null);
+    EXPECT_EQ(clamped.payload_act_approved, 0U);
+    EXPECT_NEAR(clamped.vx_mps, config::kSupervisorDegradedSpeedMps, 1e-3f);
+    EXPECT_NEAR(clamped.vz_mps, -config::kSupervisorMaxClimbSpeedMps, 1e-3f);
+    EXPECT_NEAR(clamped.yaw_rate_dps, config::kSupervisorMaxYawRateDps, 1e-3f);
+    EXPECT_NE(sup.last_audit().reason_flags & supervisor_reason::kSensorLossFailsafe, 0U);
+    EXPECT_NE(sup.last_audit().reason_flags & supervisor_reason::kSpeedClamp, 0U);
+    EXPECT_NE(sup.last_audit().reason_flags & supervisor_reason::kClimbClamp, 0U);
+    EXPECT_NE(sup.last_audit().reason_flags & supervisor_reason::kYawClamp, 0U);
+
+    // 2. bundle != nullptr && health == nullptr MUST NOT fail-open payload actuation!
+    auto b_ok = make_nominal_bundle(t, 0.0, 0.0, 2.0);
+    SupervisorInputContext ctx_no_health = ctx_null;
+    ctx_no_health.bundle = &b_ok;
+    ctx_no_health.health = nullptr;
+    const auto denied_no_health = sup.enforce(raw, ctx_no_health);
+    EXPECT_EQ(denied_no_health.payload_act_approved, 0U);
+    EXPECT_NE(sup.last_audit().reason_flags & supervisor_reason::kProfileGateDenied, 0U);
+}
+
+TEST(FlightCoreTest, SensorLossFailsafeClampsAndZeroesPayloadSafetyMask) {
+    const std::string p = unique_prefix("fc_sloss");
+    const auto shm_cfg = make_shm_cfg(p);
+    cleanup_shm_cfg(shm_cfg);
+
+    ShmTripleWriter<SafetyStatus> ss_w;
+    ShmTripleWriter<MavlinkHeartbeat> hb_w;
+    ShmTripleWriter<GpsRtk> gps_w;
+    ShmTripleWriter<RadarAlt> rad_w;
+    ShmTripleWriter<MotorImu> mot_w;
+    ShmTripleWriter<gokay_battery_status_t> bat_w;
+    ASSERT_TRUE(ss_w.open(shm_cfg.shm_safety_status, ChannelId::SafetyStatus));
+    ASSERT_TRUE(hb_w.open(shm_cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+    ASSERT_TRUE(gps_w.open(shm_cfg.shm_sensor_gps, ChannelId::SensorGps));
+    ASSERT_TRUE(rad_w.open(shm_cfg.shm_sensor_radar, ChannelId::SensorRadar));
+    ASSERT_TRUE(mot_w.open(shm_cfg.shm_sensor_motors, ChannelId::SensorMotorsImu));
+    ASSERT_TRUE(bat_w.open(shm_cfg.shm_battery_status,
+                           static_cast<ChannelId>(GOKAY_SHM_BATTERY_STATUS)));
+
+    FlightCore core;
+    ASSERT_EQ(core.profile_manager().select_mode(ModuleMode::Mode1, false),
+              ModeChangeResult::Accepted);
+    ASSERT_TRUE(core.open_shm(shm_cfg));
+
+    uint64_t t_ns = 20'000'000'000ULL;
+    auto publish_all = [&](uint64_t seq, uint64_t ts) {
+        SafetyStatus ss{};
+        ss.seq = seq;
+        ss.timestamp_ns = ts;
+        ASSERT_TRUE(ss_w.publish(ss));
+
+        MavlinkHeartbeat hb{};
+        hb.seq = seq;
+        hb.timestamp_ns = ts;
+        hb.pixhawk_connected = 1U;
+        ASSERT_TRUE(hb_w.publish(hb));
+
+        GpsRtk gps{};
+        gps.seq = seq;
+        gps.timestamp_ns = ts;
+        gps.hdop_cm = 45U;
+        gps.fix_type = 6U;
+        gps.valid = 1U;
+        ASSERT_TRUE(gps_w.publish(gps));
+
+        RadarAlt rad{};
+        rad.seq = seq;
+        rad.timestamp_ns = ts;
+        rad.surface_dist_mm = 3000;
+        rad.signal_quality_pct = 98U;
+        rad.valid = 1U;
+        ASSERT_TRUE(rad_w.publish(rad));
+
+        MotorImu mot{};
+        mot.seq = seq;
+        mot.timestamp_ns = ts;
+        mot.motor_count = 4U;
+        mot.armed = 1U;
+        mot.valid = 1U;
+        ASSERT_TRUE(mot_w.publish(mot));
+
+        gokay_battery_status_t bat{};
+        bat.seq = seq;
+        bat.timestamp_ns = ts;
+        bat.hw_timestamp_ns = ts;
+        bat.voltage_mv = 48000U;
+        bat.current_ma = 25000;
+        bat.pdb_temp_cdeg = 3500;
+        bat.remaining_pct = 85U;
+        bat.cells_count = 12U;
+        bat.valid = 1U;
+        ASSERT_TRUE(bat_w.publish(bat));
+    };
+
+    // Nominal step -> all 4 payload safety bits set (0x0F)
+    publish_all(1U, t_ns);
+    const auto nom = core.step(t_ns);
+    ASSERT_TRUE(nom.synced_bundle_ok);
+    EXPECT_FALSE(nom.sensor_loss_failsafe);
+    EXPECT_EQ(nom.consecutive_sensor_loss_ticks, 0ULL);
+    EXPECT_TRUE(nom.battery_ok);
+    EXPECT_EQ(nom.safety_state.payload_safety_ok_mask, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK);
+
+    // Advance 500 ms with ONLY safetyd+mavlink alive (GPS/Radar/Motors stale!) + fast Pilot command
+    t_ns += 500'000'000ULL;
+    SafetyStatus ss{};
+    ss.seq = 2U;
+    ss.timestamp_ns = t_ns;
+    ASSERT_TRUE(ss_w.publish(ss));
+    MavlinkHeartbeat hb{};
+    hb.seq = 2U;
+    hb.timestamp_ns = t_ns;
+    hb.pixhawk_connected = 1U;
+    ASSERT_TRUE(hb_w.publish(hb));
+
+    AlgorithmCommand fast_pilot{};
+    fast_pilot.timestamp_ns = t_ns;
+    fast_pilot.source = AlgorithmSourceId::PilotOverride;
+    fast_pilot.base_score = 100.0f;
+    fast_pilot.vx_mps = 5.5f;
+    fast_pilot.vy_mps = 2.0f;
+    fast_pilot.vz_mps = -1.5f;
+    fast_pilot.yaw_rate_dps = 30.0f;
+    fast_pilot.request_payload_actuate = true;
+    core.submit_raw_command(fast_pilot, t_ns);
+
+    const auto loss = core.step(t_ns);
+    EXPECT_FALSE(loss.synced_bundle_ok);
+    EXPECT_TRUE(loss.sensor_loss_failsafe);
+    EXPECT_EQ(loss.consecutive_sensor_loss_ticks, 1ULL);
+    EXPECT_EQ(loss.phase, MissionPhase::EmergencyHold);
+    EXPECT_EQ(loss.degradation_mode, DegradationMode::EmergencyHold);
+    EXPECT_NE(loss.supervisor_reason_flags & supervisor_reason::kSensorLossFailsafe, 0U);
+    EXPECT_FLOAT_EQ(loss.final_cmd.vx_mps, 0.0f);
+    EXPECT_FLOAT_EQ(loss.final_cmd.vy_mps, 0.0f);
+    EXPECT_FLOAT_EQ(loss.final_cmd.vz_mps, 0.0f);
+    EXPECT_FLOAT_EQ(loss.final_cmd.yaw_rate_dps, 0.0f);
+    EXPECT_EQ(loss.final_cmd.payload_act_approved, 0U);
+    EXPECT_EQ(loss.safety_state.payload_safety_ok_mask, 0U);
+    EXPECT_EQ(loss.safety_state.request_payload_actuate, 0U);
+
+    // Second missing tick increments consecutive counter
+    t_ns += 20'000'000ULL;
+    ss.seq = 3U;
+    ss.timestamp_ns = t_ns;
+    ASSERT_TRUE(ss_w.publish(ss));
+    hb.seq = 3U;
+    hb.timestamp_ns = t_ns;
+    ASSERT_TRUE(hb_w.publish(hb));
+    const auto loss2 = core.step(t_ns);
+    EXPECT_EQ(loss2.consecutive_sensor_loss_ticks, 2ULL);
+    EXPECT_EQ(loss2.safety_state.payload_safety_ok_mask, 0U);
+
+    core.close(true);
+    ss_w.close(true);
+    hb_w.close(true);
+    gps_w.close(true);
+    rad_w.close(true);
+    mot_w.close(true);
+    bat_w.close(true);
+    cleanup_shm_cfg(shm_cfg);
+}
+
+TEST(FlightCoreTest, BatteryShmLiveStaleLowVoltAndRateLimitedOpenRetry) {
+    const std::string p = unique_prefix("fc_bat");
+    const auto shm_cfg = make_shm_cfg(p);
+    cleanup_shm_cfg(shm_cfg);
+
+    ShmTripleWriter<SafetyStatus> ss_w;
+    ShmTripleWriter<MavlinkHeartbeat> hb_w;
+    ShmTripleWriter<GpsRtk> gps_w;
+    ShmTripleWriter<RadarAlt> rad_w;
+    ShmTripleWriter<MotorImu> mot_w;
+    ShmTripleWriter<gokay_battery_status_t> bat_w;
+    ASSERT_TRUE(ss_w.open(shm_cfg.shm_safety_status, ChannelId::SafetyStatus));
+    ASSERT_TRUE(hb_w.open(shm_cfg.shm_mavlink_hb, ChannelId::MavlinkHeartbeat));
+    ASSERT_TRUE(gps_w.open(shm_cfg.shm_sensor_gps, ChannelId::SensorGps));
+    ASSERT_TRUE(rad_w.open(shm_cfg.shm_sensor_radar, ChannelId::SensorRadar));
+    ASSERT_TRUE(mot_w.open(shm_cfg.shm_sensor_motors, ChannelId::SensorMotorsImu));
+    ASSERT_TRUE(bat_w.open(shm_cfg.shm_battery_status,
+                           static_cast<ChannelId>(GOKAY_SHM_BATTERY_STATUS)));
+
+    FlightCore core;
+    ASSERT_EQ(core.profile_manager().select_mode(ModuleMode::Mode2, false),
+              ModeChangeResult::Accepted);
+    ASSERT_TRUE(core.open_shm(shm_cfg));
+
+    uint64_t t_ns = 30'000'000'000ULL;
+    auto pub_sensors = [&](uint64_t seq, uint64_t ts) {
+        SafetyStatus ss{};
+        ss.seq = seq;
+        ss.timestamp_ns = ts;
+        ASSERT_TRUE(ss_w.publish(ss));
+
+        MavlinkHeartbeat hb{};
+        hb.seq = seq;
+        hb.timestamp_ns = ts;
+        hb.pixhawk_connected = 1U;
+        ASSERT_TRUE(hb_w.publish(hb));
+
+        GpsRtk gps{};
+        gps.seq = seq;
+        gps.timestamp_ns = ts;
+        gps.hdop_cm = 45U;
+        gps.fix_type = 6U;
+        gps.valid = 1U;
+        ASSERT_TRUE(gps_w.publish(gps));
+
+        RadarAlt rad{};
+        rad.seq = seq;
+        rad.timestamp_ns = ts;
+        rad.surface_dist_mm = 3000;
+        rad.signal_quality_pct = 98U;
+        rad.valid = 1U;
+        ASSERT_TRUE(rad_w.publish(rad));
+
+        MotorImu mot{};
+        mot.seq = seq;
+        mot.timestamp_ns = ts;
+        mot.motor_count = 4U;
+        mot.armed = 1U;
+        mot.valid = 1U;
+        ASSERT_TRUE(mot_w.publish(mot));
+    };
+
+    // 1. Before any battery sample -> battery_ok == false, bit 3 cleared (0x07)
+    pub_sensors(1U, t_ns);
+    const auto r_nobat = core.step(t_ns);
+    EXPECT_FALSE(r_nobat.battery_ok);
+    EXPECT_EQ(r_nobat.safety_state.payload_safety_ok_mask, 0x07U);
+
+    // 2. Live healthy 12S8P battery -> battery_ok == true, mask == 0x0F
+    t_ns += 20'000'000ULL;
+    pub_sensors(2U, t_ns);
+    gokay_battery_status_t bat{};
+    bat.seq = 1U;
+    bat.timestamp_ns = t_ns;
+    bat.hw_timestamp_ns = t_ns;
+    bat.voltage_mv = 48500U;
+    bat.current_ma = 30000;
+    bat.pdb_temp_cdeg = 3200;
+    bat.remaining_pct = 90U;
+    bat.cells_count = 12U;
+    bat.valid = 1U;
+    ASSERT_TRUE(bat_w.publish(bat));
+
+    const auto r_ok = core.step(t_ns);
+    EXPECT_TRUE(r_ok.battery_ok);
+    EXPECT_FALSE(r_ok.battery_stale);
+    EXPECT_EQ(r_ok.safety_state.payload_safety_ok_mask, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK);
+
+    // 3. Rate-limited open retry check over 25 ticks (500 ms) with 3 absent optional channels (lidar/vision/module_id)
+    const uint64_t retries_before = core.shm_open_retry_attempts();
+    for (uint64_t tick = 3U; tick < 28U; ++tick) {
+        t_ns += 20'000'000ULL;
+        pub_sensors(tick, t_ns);
+        (void)core.step(t_ns);
+    }
+    // No retries should happen inside the 1-second cooldown window!
+    EXPECT_EQ(core.shm_open_retry_attempts(), retries_before);
+
+    // 4. Advance past 2000 ms battery max age without publishing battery -> battery_stale == true, bit 3 cleared!
+    t_ns += 2'100'000'000ULL;
+    pub_sensors(30U, t_ns);
+    const auto r_stale = core.step(t_ns);
+    EXPECT_TRUE(r_stale.battery_stale);
+    EXPECT_FALSE(r_stale.battery_ok);
+    EXPECT_EQ(r_stale.safety_state.payload_safety_ok_mask & GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK, 0U);
+
+    // 5. Publish critical low-voltage battery (40.8 V, 8%) -> Critical fault + bit 3 cleared + vertical landing
+    t_ns += 20'000'000ULL;
+    pub_sensors(31U, t_ns);
+    bat.seq = 2U;
+    bat.timestamp_ns = t_ns;
+    bat.hw_timestamp_ns = t_ns;
+    bat.voltage_mv = 40800U;
+    bat.remaining_pct = 8U;
+    bat.valid = 1U;
+    ASSERT_TRUE(bat_w.publish(bat));
+
+    const auto r_crit = core.step(t_ns);
+    EXPECT_FALSE(r_crit.battery_stale);
+    EXPECT_FALSE(r_crit.battery_ok);
+    EXPECT_EQ(core.fault_monitor().battery_state(), BatteryHealthState::Critical);
+    EXPECT_EQ(r_crit.safety_state.payload_safety_ok_mask & GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK, 0U);
+    EXPECT_EQ(r_crit.final_cmd.mission_phase, static_cast<uint8_t>(MissionPhase::PrecisionLanding));
+    EXPECT_FLOAT_EQ(r_crit.final_cmd.vx_mps, 0.0f);
+    EXPECT_FLOAT_EQ(r_crit.final_cmd.vz_mps, 0.35f);
+
+    core.close(true);
+    ss_w.close(true);
+    hb_w.close(true);
+    gps_w.close(true);
+    rad_w.close(true);
+    mot_w.close(true);
+    bat_w.close(true);
     cleanup_shm_cfg(shm_cfg);
 }
 

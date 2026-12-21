@@ -30,6 +30,17 @@ int main(void) {
     GOKAY_TEST_ASSERT(GOKAY_MAX_ESC_CHANNELS == 8U);
     GOKAY_TEST_ASSERT(GOKAY_CH_SAFETY_STATE == 0x01U);
     GOKAY_TEST_ASSERT(GOKAY_CH_MAVLINK_HEARTBEAT == 0x0CU);
+    GOKAY_TEST_ASSERT(GOKAY_CH_BATTERY_STATUS == 0x0DU);
+    GOKAY_TEST_ASSERT(GOKAY_SHM_BATTERY_STATUS == 0x0DU);
+    GOKAY_TEST_ASSERT(GOKAY_PAYLOAD_SAFETY_BIT_SENSOR_HEALTH == (1U << 0U));
+    GOKAY_TEST_ASSERT(GOKAY_PAYLOAD_SAFETY_BIT_ACTIVE_MODULE == (1U << 1U));
+    GOKAY_TEST_ASSERT(GOKAY_PAYLOAD_SAFETY_BIT_GEOFENCE_OK == (1U << 2U));
+    GOKAY_TEST_ASSERT(GOKAY_PAYLOAD_SAFETY_BIT_BATTERY_OK == (1U << 3U));
+    GOKAY_TEST_ASSERT(GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK == 0x0FU);
+    GOKAY_TEST_ASSERT(GOKAY_PAYLOAD_SAFETY_VALID_MASK == 0x0FU);
+    GOKAY_TEST_ASSERT(sizeof(gokay_battery_status_t) == 64U);
+    GOKAY_TEST_ASSERT(_Alignof(gokay_battery_status_t) == 64U);
+    GOKAY_TEST_ASSERT(offsetof(gokay_battery_status_t, crc32) == 60U);
     GOKAY_TEST_ASSERT(GOKAY_MODULE_NONE == 0U);
     GOKAY_TEST_ASSERT(GOKAY_MODULE_MODE1 == 1U);
     GOKAY_TEST_ASSERT(GOKAY_MODULE_MODE2 == 2U);
@@ -124,6 +135,22 @@ int main(void) {
         gokay_ring_reader_commit(&ring.hdr, next_r_idx);
     }
     GOKAY_TEST_ASSERT(gokay_ring_available_read(&ring.hdr) == 0U);
+
+    /* 6. Verify 0x0D gokay_battery_status_t CRC32 round-trip */
+    gokay_battery_status_t bat;
+    memset(&bat, 0, sizeof(bat));
+    bat.seq = 7ULL;
+    bat.timestamp_ns = 555555ULL;
+    bat.hw_timestamp_ns = 555000ULL;
+    bat.voltage_mv = 48200U;
+    bat.current_ma = 42500;
+    bat.pdb_temp_cdeg = 3650;
+    bat.remaining_pct = 82U;
+    bat.cells_count = 12U;
+    bat.valid = 1U;
+    bat.source_is_simulated = 0U;
+    bat.crc32 = gokay_crc32_ieee(&bat, offsetof(gokay_battery_status_t, crc32));
+    GOKAY_TEST_ASSERT(bat.crc32 == gokay_crc32_ieee(&bat, offsetof(gokay_battery_status_t, crc32)));
 
     return 0;
 }

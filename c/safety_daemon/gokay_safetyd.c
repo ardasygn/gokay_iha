@@ -5,8 +5,20 @@
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t g_keep_running = 1;
+
+static void log_stderr_literal(const char* msg) {
+    if (msg == NULL) {
+        return;
+    }
+    const size_t len = strlen(msg);
+    if (len > 0U) {
+        const ssize_t w = write(STDERR_FILENO, msg, len);
+        (void)w;
+    }
+}
 
 static void handle_termination_signal(int sig) {
     (void)sig;
@@ -34,10 +46,15 @@ static int parse_u8(const char* s, uint8_t* out) {
 int main(int argc, char** argv) {
     gokay_safetyd_config_t cfg;
     gokay_safetyd_default_config(&cfg);
+    uint8_t require_rt = 0U;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--no-watchdog") == 0) {
             cfg.enable_hw_watchdog = 0U;
+        } else if (strcmp(argv[i], "--allow-sitl-no-wdt") == 0) {
+            cfg.allow_sitl_no_hw_watchdog = 1U;
+        } else if (strcmp(argv[i], "--require-rt") == 0) {
+            require_rt = 1U;
         } else if (strcmp(argv[i], "--no-uart") == 0) {
             cfg.enable_uart_takeover = 0U;
         } else if (strcmp(argv[i], "--uart") == 0 && (i + 1) < argc) {
@@ -68,13 +85,38 @@ int main(int argc, char** argv) {
     (void)sigaction(SIGINT, &sa, NULL);
     (void)sigaction(SIGTERM, &sa, NULL);
 
-    int mlock_ok = 0;
-    (void)gokay_safetyd_apply_rt_hardening(3, 80, &mlock_ok);
+    gokay_rt_hardening_status_t rt_status;
+    memset(&rt_status, 0, sizeof(rt_status));
+    const int rt_rc = gokay_safetyd_apply_rt_hardening_ex(3, 80, &rt_status);
+    if (rt_rc != 0) {
+        log_stderr_literal("[gokay_safetyd] WARNING: RT hardening incomplete (");
+        if (rt_status.mlock_ok == 0U) {
+            log_stderr_literal("mlockall ");
+        }
+        if (rt_status.affinity_ok == 0U) {
+            log_stderr_literal("sched_setaffinity ");
+        }
+        if (rt_status.sched_fifo_ok == 0U) {
+            log_stderr_literal("sched_setscheduler ");
+        }
+        log_stderr_literal("failed)\n");
+        if (require_rt != 0U) {
+            log_stderr_literal("[gokay_safetyd] ERROR: --require-rt set; aborting.\n");
+            return 2;
+        }
+    }
 
     gokay_safetyd_ctx_t ctx;
     if (gokay_safetyd_init(&ctx, &cfg) != 0) {
+        if ((ctx.fault_flags & GOKAY_FAULT_WATCHDOG_OPEN_ERR) != 0U) {
+            log_stderr_literal("[gokay_safetyd] ERROR: HW watchdog open failed (fail-closed).\n");
+        } else {
+            log_stderr_literal("[gokay_safetyd] ERROR: safety daemon init failed.\n");
+        }
         return 1;
     }
+
+    gokay_safetyd_record_rt_status(&ctx, &rt_status);
 
     const uint64_t period_ns =
         (cfg.loop_hz > 0U) ? (1000000000ULL / (uint64_t)cfg.loop_hz) : 5000000ULL;

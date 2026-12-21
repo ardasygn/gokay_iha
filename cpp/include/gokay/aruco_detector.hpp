@@ -53,8 +53,14 @@ public:
     [[nodiscard]] ArucoDetectionResult detect(const CameraFrame& frame,
                                               int target_marker_id = -1) const;
 
+    /**
+     * Translates a single-frame ArUco detection into a VisionTarget SHM (0x09) slot.
+     * `confirmed_3f` MUST remain false for raw single-frame detections and only be set true
+     * when a multi-frame TargetVerifier has confirmed lock.
+     */
     [[nodiscard]] static VisionTarget to_vision_target(const ArucoDetectionResult& res,
-                                                       uint64_t seq) noexcept;
+                                                       uint64_t seq,
+                                                       bool confirmed_3f = false) noexcept;
 
     /** Generates a clean BGR synthetic frame containing a DICT_4X4_50 ArUco marker for tests. */
     [[nodiscard]] static CameraFrame render_synthetic_marker_frame(int marker_id,

@@ -51,6 +51,8 @@ namespace aikamera
         private byte _gpsFixType = 0;
         private double? _lidarDistanceM = null;
         private string _activeModule = "NONE";
+        private string _controlAuthority = "AUTO_NAV";
+        private int _overrideResumeMs = 0;
         private volatile bool _suppressProfileEvent = false;
 
         // =================  DİNAMİK HAVA AKIŞI & SABİT KALMA MOTORU =================
@@ -300,6 +302,50 @@ namespace aikamera
             }
             if (BannerWatchdogAlert != null) BannerWatchdogAlert.Visibility = Visibility.Collapsed;
             UpdateActiveModuleBadge("NONE");
+            UpdateControlAuthorityBadge("AUTO_NAV", 0);
+        }
+
+        private void UpdateControlAuthorityBadge(string authority, int resumeMs)
+        {
+            _controlAuthority = string.IsNullOrWhiteSpace(authority) ? "AUTO_NAV" : authority.Trim().ToUpperInvariant();
+            _overrideResumeMs = Math.Max(0, resumeMs);
+            if (TxtControlAuthority == null || BadgeControlAuthority == null) return;
+
+            switch (_controlAuthority)
+            {
+                case "EXT_YKI":
+                    TxtControlAuthority.Text = _overrideResumeMs > 0
+                        ? $"⚠ HARİCİ KONTROL (YKI) • NAV {(_overrideResumeMs / 1000.0):F1}s"
+                        : "⚠ HARİCİ KONTROL (YKI)";
+                    BadgeControlAuthority.Background = new SolidColorBrush(Color.FromRgb(254, 243, 199));
+                    BadgeControlAuthority.BorderBrush = new SolidColorBrush(Color.FromRgb(245, 158, 11));
+                    TxtControlAuthority.Foreground = new SolidColorBrush(Color.FromRgb(180, 83, 9));
+                    break;
+                case "MANUAL":
+                    TxtControlAuthority.Text = "KONTROL: MANUEL (YKI)";
+                    BadgeControlAuthority.Background = new SolidColorBrush(Color.FromRgb(219, 234, 254));
+                    BadgeControlAuthority.BorderBrush = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+                    TxtControlAuthority.Foreground = new SolidColorBrush(Color.FromRgb(29, 78, 216));
+                    break;
+                case "COLLISION":
+                    TxtControlAuthority.Text = "🛡 ENGEL KAÇINMA AKTİF";
+                    BadgeControlAuthority.Background = new SolidColorBrush(Color.FromRgb(254, 226, 226));
+                    BadgeControlAuthority.BorderBrush = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                    TxtControlAuthority.Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28));
+                    break;
+                case "FAILSAFE":
+                    TxtControlAuthority.Text = "⛔ FAILSAFE DEVRADA";
+                    BadgeControlAuthority.Background = new SolidColorBrush(Color.FromRgb(254, 202, 202));
+                    BadgeControlAuthority.BorderBrush = new SolidColorBrush(Color.FromRgb(220, 38, 38));
+                    TxtControlAuthority.Foreground = new SolidColorBrush(Color.FromRgb(153, 27, 27));
+                    break;
+                default:
+                    TxtControlAuthority.Text = "KONTROL: OTONOM NAV";
+                    BadgeControlAuthority.Background = new SolidColorBrush(Color.FromRgb(236, 253, 245));
+                    BadgeControlAuthority.BorderBrush = new SolidColorBrush(Color.FromRgb(110, 231, 183));
+                    TxtControlAuthority.Foreground = new SolidColorBrush(Color.FromRgb(4, 120, 87));
+                    break;
+            }
         }
 
         private void UpdateActiveModuleBadge(string module)
@@ -783,9 +829,19 @@ namespace aikamera
                     case MAVLINK_MSG_ID.STATUSTEXT:
                         var st = (mavlink_statustext_t)msg.data;
                         string statusText = Encoding.ASCII.GetString(st.text ?? Array.Empty<byte>());
+                        bool brokerUpdated = false;
                         if (DroneTelemetryBroker.TryParseActiveModuleFromStatusText(statusText, out string statusModule))
                         {
                             UpdateActiveModuleBadge(statusModule);
+                            brokerUpdated = true;
+                        }
+                        if (DroneTelemetryBroker.TryParseControlAuthorityFromStatusText(statusText, out string ctrlAuth, out int resumeMs))
+                        {
+                            UpdateControlAuthorityBadge(ctrlAuth, resumeMs);
+                            brokerUpdated = true;
+                        }
+                        if (brokerUpdated)
+                        {
                             PublishBrokerSnapshot();
                         }
                         break;
@@ -835,7 +891,9 @@ namespace aikamera
                 _satellitesVisible,
                 _gpsFixType,
                 _lidarDistanceM,
-                _activeModule
+                _activeModule,
+                _controlAuthority,
+                _overrideResumeMs
             ));
         }
 

@@ -6,6 +6,9 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <unistd.h>
 #include <vector>
@@ -241,6 +244,90 @@ TEST(VisionTrackerNcnnTest, SparsePlateRoiDefaultOffAndRateLimited) {
     EXPECT_TRUE(NcnnYoloEngine::extract_vehicle_roi(frame, veh, roi));
     EXPECT_EQ(roi.width, 80);
     EXPECT_EQ(roi.height, 40);
+}
+
+TEST(VisionTrackerNcnnTest, ModelLoadingValidationErrorsAndSyntheticHookFlagging) {
+    NcnnYoloEngine eng;
+    EXPECT_EQ(eng.model_status(), NcnnModelStatus::NotLoaded);
+    EXPECT_FALSE(eng.is_model_loaded());
+    EXPECT_FALSE(eng.has_synthetic_hook());
+
+    CameraFrame frame{};
+    frame.frame_id = 1ULL;
+    frame.capture_ts_ns = 1'000'000'000ULL;
+    frame.width = 640;
+    frame.height = 480;
+    frame.channels = 3;
+    frame.data.assign(640U * 480U * 3U, 0x20U);
+
+    // 1. Unloaded detect must return empty and NOT claim Loaded
+    const auto unloaded_dets = eng.detect(frame);
+    EXPECT_TRUE(unloaded_dets.empty());
+    EXPECT_EQ(eng.last_inference_status(), NcnnModelStatus::NotLoaded);
+
+    // 2. Empty paths -> LoadErrorMissingFile
+    EXPECT_FALSE(eng.load_model("", ""));
+    EXPECT_EQ(eng.model_status(), NcnnModelStatus::LoadErrorMissingFile);
+    EXPECT_FALSE(eng.last_error().empty());
+
+    // 3. .onnx rejection -> LoadErrorUnsupportedFormat
+    EXPECT_FALSE(eng.load_model("/tmp/yolov8n.onnx", "/tmp/yolov8n.bin"));
+    EXPECT_EQ(eng.model_status(), NcnnModelStatus::LoadErrorUnsupportedFormat);
+    EXPECT_FALSE(eng.last_error().empty());
+
+    EXPECT_FALSE(eng.load_model("/tmp/yolov8n.param", "/tmp/yolov8n.ONNX"));
+    EXPECT_EQ(eng.model_status(), NcnnModelStatus::LoadErrorUnsupportedFormat);
+
+    // 4. Missing .param / .bin files on disk -> LoadErrorMissingFile
+    EXPECT_FALSE(eng.load_model("/tmp/gokay_missing_model_xyz.param",
+                                "/tmp/gokay_missing_model_xyz.bin"));
+    EXPECT_EQ(eng.model_status(), NcnnModelStatus::LoadErrorMissingFile);
+    EXPECT_FALSE(eng.last_error().empty());
+
+    // 5. Existing .param / .bin files when NCNN engine is unavailable -> LoadErrorEngineUnavailable
+    const std::string base =
+        "/tmp/gokay_ncnn_test_" + std::to_string(static_cast<long>(::getpid()));
+    const std::string param_file = base + ".param";
+    const std::string bin_file = base + ".bin";
+    {
+        std::ofstream pf(param_file, std::ios::binary);
+        pf << "7767517\n0 0\n";
+        std::ofstream bf(bin_file, std::ios::binary);
+        bf << "dummy";
+    }
+    if (!NcnnYoloEngine::is_ncnn_compiled()) {
+        EXPECT_FALSE(eng.load_model(param_file, bin_file));
+        EXPECT_EQ(eng.model_status(), NcnnModelStatus::LoadErrorEngineUnavailable);
+        EXPECT_FALSE(eng.is_model_loaded());
+        EXPECT_FALSE(eng.last_error().empty());
+        const auto no_engine_dets = eng.detect(frame);
+        EXPECT_TRUE(no_engine_dets.empty());
+        EXPECT_EQ(eng.last_inference_status(), NcnnModelStatus::LoadErrorEngineUnavailable);
+    }
+    std::filesystem::remove(param_file);
+    std::filesystem::remove(bin_file);
+
+    // 6. Synthetic hook MUST be explicitly flagged as SyntheticHookOnly + is_synthetic == true
+    eng.set_detector_hook([](const CameraFrame&) -> std::vector<YoloDetection> {
+        YoloDetection d{};
+        d.x = 100.0f;
+        d.y = 120.0f;
+        d.w = 80.0f;
+        d.h = 50.0f;
+        d.confidence = 0.91f;
+        d.class_id = 2;
+        d.target_class = GOKAY_TARGET_CLASS_VEHICLE;
+        d.is_synthetic = false;  // Intentionally false to verify engine forces is_synthetic = true
+        return {d};
+    });
+    EXPECT_EQ(eng.model_status(), NcnnModelStatus::SyntheticHookOnly);
+    EXPECT_FALSE(eng.is_model_loaded());
+    EXPECT_TRUE(eng.has_synthetic_hook());
+
+    const auto syn_dets = eng.detect(frame);
+    ASSERT_EQ(syn_dets.size(), 1U);
+    EXPECT_TRUE(syn_dets[0].is_synthetic);
+    EXPECT_EQ(eng.last_inference_status(), NcnnModelStatus::SyntheticHookOnly);
 }
 
 }  // namespace

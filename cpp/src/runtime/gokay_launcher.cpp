@@ -76,7 +76,8 @@ int main(int argc, char** argv) {
     }
 
     if (!launcher.launch_all(plan)) {
-        std::cerr << "gokay_launcher: failed to launch native process plan\n";
+        std::cerr << "gokay_launcher: failed to launch native process plan: "
+                  << launcher.last_error() << "\n";
         launcher.stop_all(1000U);
         return 1;
     }

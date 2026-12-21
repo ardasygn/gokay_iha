@@ -219,8 +219,10 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
     snap.custom_mode = GOKAY_COPTER_MODE_GUIDED;
     snap.phase = MissionPhase::CruiseToTarget;
     snap.module_mode = ModuleMode::Mode2;
+    snap.control_authority = ControlAuthority::ExternalGcsOverride;
+    snap.override_resume_ms = 1500U;
 
-    EXPECT_EQ(gw.send_telemetry(snap), 8U);
+    EXPECT_EQ(gw.send_telemetry(snap), 9U);
 
     gokay_mavlink_parser_t parser;
     gokay_mavlink_parser_init(&parser);
@@ -233,6 +235,7 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
     bool got_hud = false;
     bool got_sys = false;
     bool got_status_mode2 = false;
+    bool got_ctrl_ext = false;
 
     uint8_t rx_buf[2048]{};
     for (int attempt = 0; attempt < 30; ++attempt) {
@@ -279,15 +282,20 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
                     } else if (msg.msgid == GOKAY_MAVLINK_MSG_ID_STATUSTEXT) {
                         gokay_mav_statustext_t st{};
                         ASSERT_EQ(gokay_mavlink_decode_statustext(&msg, &st), 1);
-                        if (std::string(st.text).find("MODE=MODE2") != std::string::npos) {
+                        const std::string st_txt(st.text);
+                        if (st_txt.find("MODE=MODE2") != std::string::npos) {
                             got_status_mode2 = true;
+                        }
+                        if (st_txt.find("CTRL=EXT_YKI RESUME_MS=1500") != std::string::npos &&
+                            st.severity == 4U) {
+                            got_ctrl_ext = true;
                         }
                     }
                 }
             }
         }
         if (got_ack && got_hb && got_gps && got_global_pos && got_att && got_dist &&
-            got_hud && got_sys && got_status_mode2) {
+            got_hud && got_sys && got_status_mode2 && got_ctrl_ext) {
             break;
         }
         usleep(2000);
@@ -305,6 +313,7 @@ TEST(StorageGcsRfTest, GcsGatewayMavlinkTelemetryAndRealCommandAck) {
     EXPECT_TRUE(got_hud);
     EXPECT_TRUE(got_sys);
     EXPECT_TRUE(got_status_mode2);
+    EXPECT_TRUE(got_ctrl_ext);
 }
 
 TEST(StorageGcsRfTest, RfBridgeConfigurableTargetAndSetGain) {

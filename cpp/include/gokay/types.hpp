@@ -27,6 +27,7 @@ enum class ChannelId : uint32_t {
     ModuleIdentity = GOKAY_CH_MODULE_IDENTITY,
     CameraFrames = GOKAY_CH_CAMERA_FRAMES,
     MavlinkHeartbeat = GOKAY_CH_MAVLINK_HEARTBEAT,
+    BatteryStatus = GOKAY_CH_BATTERY_STATUS,
 };
 
 enum class MissionPhase : uint8_t {
@@ -97,6 +98,7 @@ using LidarScan = gokay_lidar_scan_t;
 using VisionTarget = gokay_vision_target_t;
 using ModuleIdentity = gokay_module_id_t;
 using MavlinkHeartbeat = gokay_mavlink_hb_t;
+using BatteryStatus = gokay_battery_status_t;
 
 static_assert(sizeof(ShmTripleHeader) == 128U);
 static_assert(alignof(ShmTripleHeader) == 64U);
@@ -135,6 +137,7 @@ static_assert(validate_shm_slot_abi<LidarScan>());
 static_assert(validate_shm_slot_abi<VisionTarget>());
 static_assert(validate_shm_slot_abi<ModuleIdentity>());
 static_assert(validate_shm_slot_abi<MavlinkHeartbeat>());
+static_assert(validate_shm_slot_abi<BatteryStatus>());
 
 /* ============================================================================
  * 3. CRC32 & String Helpers

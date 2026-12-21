@@ -232,6 +232,23 @@
                         VerticalAlignment="Center"
                         Orientation="Horizontal">
                         <Border
+                            x:Name="BadgeControlAuthority"
+                            Margin="0,0,10,0"
+                            Padding="12,6"
+                            VerticalAlignment="Center"
+                            Background="#ECFDF5"
+                            BorderBrush="#6EE7B7"
+                            BorderThickness="1"
+                            CornerRadius="20">
+                            <TextBlock
+                                x:Name="TxtControlAuthority"
+                                FontSize="12"
+                                FontWeight="Bold"
+                                Foreground="#047857"
+                                Text="KONTROL: OTONOM NAV" />
+                        </Border>
+
+                        <Border
                             x:Name="BadgeActiveModule"
                             Margin="0,0,10,0"
                             Padding="12,6"

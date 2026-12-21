@@ -1,3 +1,4 @@
+#include "gokay/flight_core.hpp"
 #include "gokay/mavlink_bridge.hpp"
 
 #include <gtest/gtest.h>
@@ -6,11 +7,14 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -31,6 +35,7 @@ BridgeShmConfig make_bridge_shm_cfg(const std::string& tag) {
     c.shm_sensor_radar = tag + "_radar";
     c.shm_sensor_motors = tag + "_motors";
     c.shm_sensor_lidar = tag + "_lidar";
+    c.shm_battery_status = tag + "_battery";
     return c;
 }
 
@@ -42,6 +47,7 @@ void cleanup_bridge_shm(const BridgeShmConfig& c) {
     unlink_shm_object(c.shm_sensor_radar);
     unlink_shm_object(c.shm_sensor_motors);
     unlink_shm_object(c.shm_sensor_lidar);
+    unlink_shm_object(c.shm_battery_status);
 }
 
 TEST(PixhawkMavlinkTest, UdpSitlLoopbackTelemetryTimesyncAndModeTransitions) {
@@ -394,6 +400,349 @@ TEST(PixhawkMavlinkTest, SelfFailsafeAfter200msAndChangeOnlyActuatorAndOverrideP
     cmd_writer.close(true);
     ovrd_writer.close(true);
     cleanup_bridge_shm(shm_cfg);
+}
+
+TEST(PixhawkMavlinkTest, BatteryCallbackOpticalFlowRadAndDefaultOpenShmNoSensorCollision) {
+    const std::string tag = unique_shm("mav_cb_flow");
+    const auto shm_cfg = make_bridge_shm_cfg(tag);
+    cleanup_bridge_shm(shm_cfg);
+
+    // 1. Standalone sensor writer owns 0x06 RadarAlt SHM; default open_shm(shm_cfg) MUST default
+    //    to create_sensor_writers == false and NOT collide with standalone sensor drivers.
+    ShmTripleWriter<RadarAlt> standalone_radar_w;
+    ASSERT_TRUE(standalone_radar_w.open(shm_cfg.shm_sensor_radar, ChannelId::SensorRadar));
+
+    const int ap_fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ASSERT_GE(ap_fd, 0);
+
+    PixhawkMavlinkBridge bridge;
+    ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", 19998U));
+    ASSERT_TRUE(bridge.open_shm(shm_cfg));  // default create_sensor_writers = false
+    EXPECT_FALSE(bridge.owns_sensor_writers());
+
+    // Explicitly requesting create_sensor_writers = true while standalone owns radar MUST fail
+    {
+        PixhawkMavlinkBridge colliding_bridge;
+        BridgeShmConfig col_cfg = shm_cfg;
+        col_cfg.shm_mavlink_hb = tag + "_hb_col";
+        unlink_shm_object(col_cfg.shm_mavlink_hb);
+        EXPECT_FALSE(colliding_bridge.open_shm(col_cfg, true));
+        EXPECT_FALSE(colliding_bridge.owns_sensor_writers());
+        unlink_shm_object(col_cfg.shm_mavlink_hb);
+    }
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(bridge.local_udp_port());
+
+    auto send_frame = [&](const uint8_t* data, std::size_t len) {
+        ASSERT_EQ(::sendto(ap_fd, data, len, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)),
+                  static_cast<ssize_t>(len));
+    };
+
+    // 2. Battery callback invoked on both SYS_STATUS and BATTERY_STATUS with monotonic timestamp_ns
+    std::vector<BatteryTelemetry> cb_events;
+    bridge.set_battery_callback([&](const BatteryTelemetry& b) { cb_events.push_back(b); });
+
+    uint8_t buf[GOKAY_MAV_MAX_FRAME_LEN];
+    gokay_mav_sys_status_t sys{};
+    sys.voltage_mv = 45600U;   // 45.6 V
+    sys.current_ca = 3150;     // 31.5 A
+    sys.battery_remaining = 76;
+    std::size_t flen = gokay_mavlink_encode_sys_status(buf, sizeof(buf), 1U, 1U, 1U, &sys);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(1'000'000'000ULL), 1U);
+
+    ASSERT_EQ(cb_events.size(), 1U);
+    EXPECT_TRUE(cb_events[0].valid);
+    EXPECT_NEAR(cb_events[0].voltage_v, 45.6f, 0.05f);
+    EXPECT_NEAR(cb_events[0].current_a, 31.5f, 0.05f);
+    EXPECT_NEAR(cb_events[0].remaining_pct, 76.0f, 0.1f);
+    EXPECT_EQ(cb_events[0].timestamp_ns, 1'000'000'000ULL);
+
+    gokay_mav_battery_status_t batt{};
+    batt.voltages_mv[0] = 44800U;
+    batt.current_battery_ca = 4200;
+    batt.battery_remaining = 70;
+    batt.temperature_cdeg = 3850;  // 38.5 C
+    flen = gokay_mavlink_encode_battery_status(buf, sizeof(buf), 1U, 1U, 2U, &batt);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(1'500'000'000ULL), 1U);
+
+    ASSERT_EQ(cb_events.size(), 2U);
+    EXPECT_TRUE(cb_events[1].valid);
+    EXPECT_NEAR(cb_events[1].voltage_v, 44.8f, 0.05f);
+    EXPECT_NEAR(cb_events[1].pdb_temp_c, 38.5f, 0.05f);
+    EXPECT_GT(cb_events[1].timestamp_ns, cb_events[0].timestamp_ns);
+    EXPECT_EQ(bridge.last_battery().timestamp_ns, 1'500'000'000ULL);
+
+    // 3. OPTICAL_FLOW_RAD decoding: valid gyro-compensated velocity vs invalid/absent distance
+    auto encode_flow_rad = [](uint8_t* out,
+                              std::size_t cap,
+                              uint8_t seq,
+                              uint32_t integ_us,
+                              float ix,
+                              float iy,
+                              float ixg,
+                              float iyg,
+                              float dist_m,
+                              uint8_t qual) -> std::size_t {
+        uint8_t payload[44]{};
+        std::memcpy(payload + 8, &integ_us, sizeof(integ_us));
+        std::memcpy(payload + 12, &ix, sizeof(ix));
+        std::memcpy(payload + 16, &iy, sizeof(iy));
+        std::memcpy(payload + 20, &ixg, sizeof(ixg));
+        std::memcpy(payload + 24, &iyg, sizeof(iyg));
+        std::memcpy(payload + 36, &dist_m, sizeof(dist_m));
+        payload[43] = qual;
+        const int crc_extra = gokay_mavlink_crc_extra(GOKAY_MAVLINK_MSG_ID_OPTICAL_FLOW_RAD);
+        return gokay_mavlink_encode_frame(out,
+                                          cap,
+                                          1U,
+                                          1U,
+                                          seq,
+                                          GOKAY_MAVLINK_MSG_ID_OPTICAL_FLOW_RAD,
+                                          payload,
+                                          static_cast<uint8_t>(sizeof(payload)),
+                                          static_cast<uint8_t>(crc_extra));
+    };
+
+    // Valid OPTICAL_FLOW_RAD: dt = 0.1 s, rate_x = (0.05 - 0.01)/0.1 = 0.4 rad/s * 2.5 m = 1.0 m/s
+    //                         rate_y = (-0.02 - 0.0)/0.1 = -0.2 rad/s * 2.5 m = -0.5 m/s
+    flen = encode_flow_rad(buf, sizeof(buf), 3U, 100'000U, 0.05f, -0.02f, 0.01f, 0.0f, 2.5f, 220U);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(2'000'000'000ULL), 1U);
+    EXPECT_TRUE(bridge.last_optical_flow().valid);
+    EXPECT_NEAR(bridge.last_optical_flow().flow_comp_m_x, 1.0f, 1e-3f);
+    EXPECT_NEAR(bridge.last_optical_flow().flow_comp_m_y, -0.5f, 1e-3f);
+    EXPECT_NEAR(bridge.last_optical_flow().ground_distance_m, 2.5f, 1e-3f);
+    EXPECT_EQ(bridge.last_optical_flow().quality, 220U);
+    EXPECT_EQ(bridge.last_optical_flow().timestamp_ns, 2'000'000'000ULL);
+
+    // Invalid OPTICAL_FLOW_RAD (negative distance = absent): must mark valid=false & zero velocity
+    flen = encode_flow_rad(buf, sizeof(buf), 4U, 100'000U, 0.05f, -0.02f, 0.0f, 0.0f, -1.0f, 180U);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(2'100'000'000ULL), 1U);
+    EXPECT_FALSE(bridge.last_optical_flow().valid);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_x, 0.0f);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_y, 0.0f);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().ground_distance_m, 0.0f);
+
+    // Invalid OPTICAL_FLOW_RAD (integration_time_us == 0): must mark valid=false & zero velocity
+    flen = encode_flow_rad(buf, sizeof(buf), 5U, 0U, 0.05f, -0.02f, 0.0f, 0.0f, 2.0f, 180U);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(2'200'000'000ULL), 1U);
+    EXPECT_FALSE(bridge.last_optical_flow().valid);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_x, 0.0f);
+    EXPECT_FLOAT_EQ(bridge.last_optical_flow().flow_comp_m_y, 0.0f);
+
+    ::close(ap_fd);
+    bridge.close(true);
+    standalone_radar_w.close(true);
+    cleanup_bridge_shm(shm_cfg);
+}
+
+TEST(PixhawkMavlinkTest, EndToEndBatteryShm0x0DToFlightCoreFaultMonitor) {
+    const std::string tag = unique_shm("mav_bat_e2e");
+    const auto br_shm = make_bridge_shm_cfg(tag);
+    cleanup_bridge_shm(br_shm);
+
+    FlightCoreShmConfig fc_shm{};
+    fc_shm.shm_safety_state = tag + "_fc_safety_state";
+    fc_shm.shm_safety_status = tag + "_fc_safety_status";
+    fc_shm.shm_final_cmd = br_shm.shm_final_cmd;
+    fc_shm.shm_sensor_gps = br_shm.shm_sensor_gps;
+    fc_shm.shm_sensor_radar = br_shm.shm_sensor_radar;
+    fc_shm.shm_sensor_motors = br_shm.shm_sensor_motors;
+    fc_shm.shm_sensor_lidar = br_shm.shm_sensor_lidar;
+    fc_shm.shm_vision_target = tag + "_fc_vision";
+    fc_shm.shm_module_id = tag + "_fc_mod";
+    fc_shm.shm_mavlink_hb = br_shm.shm_mavlink_hb;
+    fc_shm.shm_battery_status = br_shm.shm_battery_status;
+    unlink_shm_object(fc_shm.shm_safety_state);
+    unlink_shm_object(fc_shm.shm_safety_status);
+    unlink_shm_object(fc_shm.shm_vision_target);
+    unlink_shm_object(fc_shm.shm_module_id);
+
+    const int ap_fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ASSERT_GE(ap_fd, 0);
+
+    PixhawkMavlinkBridge bridge;
+    ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", 19997U));
+    // Dedicated 0x0D battery writer works even when create_sensor_writers == false
+    ASSERT_TRUE(bridge.open_shm(br_shm, false, true));
+    EXPECT_FALSE(bridge.owns_sensor_writers());
+    EXPECT_TRUE(bridge.owns_battery_writer());
+
+    FlightCoreConfig fc_cfg{};
+    fc_cfg.require_safetyd_link = false;
+    fc_cfg.require_mavlink_link = false;
+    FlightCore core(fc_cfg);
+    ASSERT_TRUE(core.open_shm(fc_shm));
+
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(bridge.local_udp_port());
+
+    auto send_frame = [&](const uint8_t* data, std::size_t len) {
+        ASSERT_EQ(::sendto(ap_fd, data, len, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)),
+                  static_cast<ssize_t>(len));
+    };
+
+    uint64_t t_ns = 100'000'000'000ULL;
+    uint8_t buf[GOKAY_MAV_MAX_FRAME_LEN];
+
+    // 1. Nominal 12S SYS_STATUS -> SHM 0x0D -> FlightCore::step() -> Nominal FaultMonitor
+    gokay_mav_sys_status_t sys{};
+    sys.voltage_mv = 46800U;   // 46.8 V (3.90 V/cell)
+    sys.current_ca = 4500;     // 45.0 A
+    sys.battery_remaining = 80;
+    std::size_t flen = gokay_mavlink_encode_sys_status(buf, sizeof(buf), 1U, 1U, 1U, &sys);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(t_ns), 1U);
+    EXPECT_EQ(bridge.last_battery_slot().voltage_mv, 46800U);
+    EXPECT_EQ(bridge.last_battery_slot().valid, 1U);
+
+    const auto res_nom = core.step(t_ns + 10'000'000ULL);
+    EXPECT_TRUE(res_nom.battery_ok);
+    EXPECT_FALSE(res_nom.battery_stale);
+    EXPECT_EQ(core.fault_monitor().battery_state(), BatteryHealthState::Nominal);
+
+    // 2. Critical low-voltage + high PDB temp BATTERY_STATUS -> SHM 0x0D -> FaultMonitor::Critical
+    t_ns += 50'000'000ULL;
+    gokay_mav_battery_status_t batt{};
+    batt.voltages_mv[0] = 40800U;  // 40.8 V (< 41.4 V critical threshold)
+    batt.current_battery_ca = 8500;
+    batt.battery_remaining = 8;
+    batt.temperature_cdeg = 8500;  // 85.0 C (> 80 C max PDB temp)
+    flen = gokay_mavlink_encode_battery_status(buf, sizeof(buf), 1U, 1U, 2U, &batt);
+    ASSERT_GT(flen, 0U);
+    send_frame(buf, flen);
+    ASSERT_EQ(bridge.poll_telemetry(t_ns), 1U);
+    EXPECT_EQ(bridge.last_battery_slot().voltage_mv, 40800U);
+    EXPECT_EQ(bridge.last_battery_slot().pdb_temp_cdeg, 8500);
+
+    const auto res_crit = core.step(t_ns + 10'000'000ULL);
+    EXPECT_FALSE(res_crit.battery_ok);
+    EXPECT_EQ(core.fault_monitor().battery_state(), BatteryHealthState::Critical);
+
+    ::close(ap_fd);
+    core.close(true);
+    bridge.close(true);
+    cleanup_bridge_shm(br_shm);
+    unlink_shm_object(fc_shm.shm_safety_state);
+    unlink_shm_object(fc_shm.shm_safety_status);
+    unlink_shm_object(fc_shm.shm_vision_target);
+    unlink_shm_object(fc_shm.shm_module_id);
+}
+
+TEST(PixhawkMavlinkTest, SafetydUartOwnershipGuardPreventsDualWriterAndAllowsCleanHandoff) {
+    const std::string status_shm = unique_shm("mav_guard_status");
+    unlink_shm_object(status_shm);
+
+    const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+    ASSERT_GE(pty_master, 0);
+    ASSERT_EQ(::grantpt(pty_master), 0);
+    ASSERT_EQ(::unlockpt(pty_master), 0);
+    char slave_name[128]{};
+    ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+    const uint64_t now_ns = 200'000'000'000ULL;
+
+    // 1. Absent SHM_SAFETY_STATUS is non-fatal and does not block open.
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+
+    ShmTripleWriter<SafetyStatus> status_writer;
+    ASSERT_TRUE(status_writer.open(status_shm, ChannelId::SafetyStatus));
+
+    auto publish_status = [&](uint8_t owner, uint32_t pid, uint64_t ts_ns, uint64_t seq) {
+        SafetyStatus s{};
+        s.seq = seq;
+        s.timestamp_ns = ts_ns;
+        s.daemon_alive_seq = seq;
+        s.daemon_pid = pid;
+        s.uart_owner_state = owner;
+        ASSERT_TRUE(status_writer.publish(s));
+    };
+
+    const uint32_t live_pid = static_cast<uint32_t>(::getpid());
+    ASSERT_GT(live_pid, 1U);
+
+    // 2. Active safetyd holding UART (live PID + fresh timestamp) -> refuse with EBUSY.
+    publish_status(GOKAY_UART_OWNER_SAFETYD, live_pid, now_ns, 1U);
+    EXPECT_TRUE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+    // Calling twice must stay true (non-destructive peek must not consume FRESH bit).
+    EXPECT_TRUE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+
+    // Verify single-reader triple buffer FRESH bit is still intact for flight_core.
+    {
+        ShmTripleReader<SafetyStatus> fc_reader;
+        ASSERT_TRUE(fc_reader.open(status_shm, ChannelId::SafetyStatus));
+        SafetyStatus read_back{};
+        EXPECT_EQ(fc_reader.read(read_back, 500'000'000ULL, now_ns, false), ShmReadStatus::Ok);
+        EXPECT_EQ(read_back.uart_owner_state, GOKAY_UART_OWNER_SAFETYD);
+    }
+
+    PixhawkMavlinkBridge bridge;
+    EXPECT_FALSE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns));
+    EXPECT_EQ(bridge.last_errno(), EBUSY);
+    EXPECT_FALSE(bridge.is_transport_open());
+    EXPECT_FALSE(bridge.uart_lock_held());
+
+    // 3. safetyd switches ownership to GOKAY_UART_OWNER_MAVLINK, but PTY flock is still held.
+    const int held_fd = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    ASSERT_GE(held_fd, 0);
+    ASSERT_EQ(::flock(held_fd, LOCK_EX | LOCK_NB), 0);
+
+    publish_status(GOKAY_UART_OWNER_MAVLINK, live_pid, now_ns + 10'000'000ULL, 2U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns + 10'000'000ULL));
+    EXPECT_FALSE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns + 10'000'000ULL));
+    EXPECT_FALSE(bridge.is_transport_open());
+
+    // Release PTY lock -> guarded open succeeds and acquires exclusive lock cleanly.
+    ASSERT_EQ(::flock(held_fd, LOCK_UN), 0);
+    ASSERT_EQ(::close(held_fd), 0);
+    EXPECT_TRUE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns + 20'000'000ULL));
+    EXPECT_TRUE(bridge.is_transport_open());
+    EXPECT_TRUE(bridge.uart_lock_held());
+    bridge.close(false);
+
+    // 4. Stale timestamp must NOT permanently block open_serial_guarded.
+    publish_status(GOKAY_UART_OWNER_SAFETYD, live_pid, now_ns - 600'000'000ULL, 3U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+    EXPECT_TRUE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns));
+    bridge.close(false);
+
+    // 5. Dead daemon PID must NOT permanently block open_serial_guarded.
+    const pid_t child = ::fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        ::_exit(0);
+    }
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    const uint32_t dead_pid = static_cast<uint32_t>(child);
+
+    publish_status(GOKAY_UART_OWNER_SAFETYD, dead_pid, now_ns, 4U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+    EXPECT_TRUE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns));
+    bridge.close(false);
+
+    // 6. Invalid daemon_pid (<= 1) must NOT block open_serial_guarded.
+    publish_status(GOKAY_UART_OWNER_SAFETYD, 1U, now_ns, 5U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+
+    status_writer.close(true);
+    unlink_shm_object(status_shm);
+    ::close(pty_master);
 }
 
 }  // namespace

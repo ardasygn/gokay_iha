@@ -26,9 +26,25 @@ struct TfMiniSample {
     bool valid{false};
 };
 
+struct RangefinderConfig {
+    uint64_t nominal_period_ns{10'000'000ULL};  // 10 ms (100 Hz Benewake default output rate)
+    uint64_t min_dt_ns{1'000'000ULL};           // 1 ms lower bound for finite-difference velocity
+    uint64_t max_dt_ns{1'000'000'000ULL};       // 1 s upper bound (stale gap guard)
+    uint64_t stale_timeout_ns{500'000'000ULL};  // 500 ms sensor staleness threshold
+};
+
 /**
- * Benewake TFmini-S / TF02-Pro UART 9-byte protocol parser + 0x06 SHM publisher (Issue #8).
- * Protocol frame: [0x59, 0x59, Dist_L, Dist_H, Strength_L, Strength_H, Temp_L, Temp_H, Checksum]
+ * Single-Point 1D Optical Rangefinder Driver — Benewake TFmini-S / TF02-Pro (Issue #8).
+ *
+ * IMPORTANT DATA MODEL DISTINCTION:
+ * - This driver decodes a SINGLE-POINT 1D rangefinder (downward AGL altitude or single-beam
+ *   distance), NOT a 3D or 360-degree scanning LiDAR. It publishes scalar surface distance and
+ *   vertical velocity to 0x06 SHM_SENSOR_RADAR (`RadarAlt`).
+ * - Multi-sector 2D/3D obstacle scans use 0x08 SHM_SENSOR_LIDAR (`LidarScan`) via
+ *   `LidarObstaclePublisher` or MAVLink `OBSTACLE_DISTANCE`.
+ *
+ * Protocol frame (9 bytes):
+ *   [0x59, 0x59, Dist_L, Dist_H, Strength_L, Strength_H, Temp_L, Temp_H, Checksum]
  * Uses a fixed 256-byte circular buffer with byte-level resynchronization and zero heap allocations.
  */
 class RangefinderUartDriver {
@@ -38,7 +54,8 @@ public:
     static constexpr uint8_t kHeaderByte = 0x59U;
 
     explicit RangefinderUartDriver(RangefinderModel model = RangefinderModel::TfMiniS,
-                                   bool simulation_mode = true);
+                                   bool simulation_mode = true,
+                                   RangefinderConfig cfg = {});
     ~RangefinderUartDriver();
 
     RangefinderUartDriver(const RangefinderUartDriver&) = delete;
@@ -70,6 +87,9 @@ public:
 
     [[nodiscard]] bool simulation_mode() const noexcept { return simulation_mode_; }
     [[nodiscard]] bool is_uart_open() const noexcept { return uart_fd_ >= 0; }
+    [[nodiscard]] bool is_velocity_valid() const noexcept { return last_velocity_valid_; }
+    [[nodiscard]] bool is_stale(uint64_t now_ns) const noexcept;
+    [[nodiscard]] const RangefinderConfig& config() const noexcept { return cfg_; }
     [[nodiscard]] const TfMiniSample& latest_sample() const noexcept { return latest_sample_; }
     [[nodiscard]] const RadarAlt& latest_slot() const noexcept { return latest_slot_; }
     [[nodiscard]] uint64_t valid_frame_count() const noexcept { return valid_frames_; }
@@ -81,10 +101,14 @@ private:
     bool peek_byte(std::size_t offset, uint8_t& out) const noexcept;
     void discard_bytes(std::size_t count) noexcept;
     std::size_t buffered_size() const noexcept;
-    void apply_decoded_sample(const TfMiniSample& s, uint64_t now_ns) noexcept;
+    void apply_decoded_batch(const TfMiniSample* samples,
+                             std::size_t count,
+                             uint64_t batch_end_ns) noexcept;
+    void apply_decoded_sample(const TfMiniSample& s, uint64_t frame_ts_ns) noexcept;
 
     RangefinderModel model_;
     bool simulation_mode_{true};
+    RangefinderConfig cfg_{};
     int uart_fd_{-1};
 
     std::array<uint8_t, kRingCapacity> ring_{};
@@ -95,6 +119,7 @@ private:
     TfMiniSample latest_sample_{};
     RadarAlt latest_slot_{};
     bool has_prev_hw_dist_{false};
+    bool last_velocity_valid_{false};
     int32_t prev_hw_dist_mm_{0};
     uint64_t prev_hw_ts_ns_{0ULL};
 

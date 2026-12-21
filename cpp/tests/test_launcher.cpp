@@ -3,9 +3,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -100,10 +103,75 @@ TEST(LauncherTest, PreinitAndRealProcessSpawnAffinityShutdown) {
     ASSERT_FALSE(aff0.empty());
     EXPECT_NE(std::find(aff0.begin(), aff0.end(), 0), aff0.end());
 
-    // Stop cleanly in reverse order and confirm zero children remain
+    // Stop cleanly in reverse order and confirm zero children or zombies remain
+    const int pid0 = procs[0].pid;
+    const int pid1 = procs[1].pid;
     launcher.stop_all(1000U);
     EXPECT_EQ(launcher.running_count(), 0U);
+    int st = 0;
+    EXPECT_EQ(::waitpid(static_cast<pid_t>(pid0), &st, WNOHANG), -1);
+    EXPECT_EQ(errno, ECHILD);
+    EXPECT_EQ(::waitpid(static_cast<pid_t>(pid1), &st, WNOHANG), -1);
+    EXPECT_EQ(errno, ECHILD);
     std::filesystem::remove_all(tmp_run);
+}
+
+TEST(LauncherTest, ExecvFailureMissingBinaryReturnsFalseWithEnoent) {
+    ProcessLauncher launcher;
+    std::vector<ProcessSpec> specs{
+        ProcessSpec{
+            "missing_daemon",
+            "/nonexistent/gokay_missing_binary_xyz",
+            {},
+            {0},
+            false,
+            0,
+            true,
+            20U,
+        },
+    };
+    EXPECT_FALSE(launcher.launch_all(specs));
+    EXPECT_EQ(launcher.running_count(), 0U);
+    EXPECT_FALSE(launcher.last_error().empty());
+    ASSERT_EQ(launcher.processes().size(), 1U);
+    EXPECT_FALSE(launcher.processes()[0].running);
+    EXPECT_EQ(launcher.processes()[0].exec_errno, ENOENT);
+    EXPECT_NE(launcher.last_error().find(std::to_string(ENOENT)), std::string::npos);
+}
+
+TEST(LauncherTest, EarlyCrashDetectsFailureAndRollsBackEarlierChildren) {
+    const std::string sleep_bin =
+        std::filesystem::exists("/bin/sleep") ? "/bin/sleep" : "/usr/bin/sleep";
+    const std::string false_bin =
+        std::filesystem::exists("/bin/false") ? "/bin/false" : "/usr/bin/false";
+    ASSERT_TRUE(std::filesystem::exists(sleep_bin));
+    ASSERT_TRUE(std::filesystem::exists(false_bin));
+
+    ProcessLauncher launcher;
+    std::vector<ProcessSpec> specs{
+        ProcessSpec{"healthy_first", sleep_bin, {"30"}, {0}, false, 0, true, 20U},
+        ProcessSpec{"crashing_second", false_bin, {}, {0}, false, 0, true, 80U},
+    };
+
+    EXPECT_FALSE(launcher.launch_all(specs));
+    EXPECT_EQ(launcher.running_count(), 0U);
+    EXPECT_FALSE(launcher.last_error().empty());
+    ASSERT_EQ(launcher.processes().size(), 2U);
+
+    // Verify crashing child exit code recorded accurately
+    EXPECT_FALSE(launcher.processes()[1].running);
+    EXPECT_EQ(launcher.processes()[1].exit_code, 1);
+    EXPECT_FALSE(launcher.processes()[1].exited_cleanly);
+
+    // Verify earlier healthy child was rolled back and reaped cleanly (zero zombies)
+    const int first_pid = launcher.processes()[0].pid;
+    EXPECT_GT(first_pid, 0);
+    EXPECT_FALSE(launcher.processes()[0].running);
+    int st = 0;
+    EXPECT_EQ(::waitpid(static_cast<pid_t>(first_pid), &st, WNOHANG), -1);
+    EXPECT_EQ(errno, ECHILD);
+    EXPECT_EQ(::kill(static_cast<pid_t>(first_pid), 0), -1);
+    EXPECT_EQ(errno, ESRCH);
 }
 
 }  // namespace

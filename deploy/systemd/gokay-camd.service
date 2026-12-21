@@ -1,0 +1,17 @@
+[Unit]
+Description=GOKAY UAV Core 0 Camera Tee & MediaMTX RTSP Streamer Daemon
+After=gokay-preinit.service network-online.target
+Requires=gokay-preinit.service
+Wants=network-online.target
+PartOf=gokay.target
+
+[Service]
+Type=simple
+ExecStart=/opt/gokay/bin/gokay_camd
+CPUAffinity=0
+CPUSchedulingPolicy=other
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=gokay.target

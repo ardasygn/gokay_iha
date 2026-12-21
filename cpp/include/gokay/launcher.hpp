@@ -32,6 +32,11 @@ struct ManagedProcess {
     ProcessSpec spec{};
     int pid{-1};
     bool running{false};
+    int exit_code{-1};
+    int term_signal{0};
+    int exec_errno{0};
+    uint32_t restart_count{0U};
+    bool exited_cleanly{false};
     SchedulingApplyResult sched_result{};
 };
 
@@ -86,10 +91,12 @@ public:
     [[nodiscard]] const PreinitReport& last_preinit_report() const noexcept {
         return last_preinit_;
     }
+    [[nodiscard]] const std::string& last_error() const noexcept { return last_error_; }
 
 private:
     PreinitReport last_preinit_{};
     std::vector<ManagedProcess> procs_{};
+    std::string last_error_{};
 };
 
 }  // namespace gokay

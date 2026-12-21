@@ -1,7 +1,7 @@
 [Unit]
-Description=GOKAY UAV C++20 Real-Time Flight Core & MAVLink Loop (Core 3 FIFO 60-65)
-After=gokay-safetyd.service
-Requires=gokay-safetyd.service
+Description=GOKAY UAV C++20 Real-Time Flight Core Loop (Core 3 FIFO 60)
+After=gokay-safetyd.service gokay-pixhawk-mavlink.service
+Requires=gokay-safetyd.service gokay-pixhawk-mavlink.service
 PartOf=gokay.target
 
 [Service]

@@ -1,0 +1,21 @@
+[Unit]
+Description=GOKAY UAV C++20 Pixhawk 6C MAVLink v2 Single-Writer Bridge (Core 3 FIFO 65)
+After=gokay-safetyd.service
+Requires=gokay-safetyd.service
+PartOf=gokay.target
+
+[Service]
+Type=simple
+ExecStart=/opt/gokay/bin/gokay_pixhawk_mavlink --device /dev/ttyAMA0 --baud 921600 --create-sensor-writers
+CPUAffinity=3
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=65
+LimitMEMLOCK=infinity
+Restart=on-failure
+# Single-writer UART handoff with gokay-safetyd.service (Issue #30): on restart,
+# the bridge checks SHM 0x02 uart_owner_state and flock(LOCK_EX|LOCK_NB) before
+# opening /dev/ttyAMA0 so dual-writer contention is avoided after takeover.
+RestartSec=500ms
+
+[Install]
+WantedBy=gokay.target

@@ -42,6 +42,7 @@ inline constexpr uint32_t kSpeedClamp = 1U << 11U;
 inline constexpr uint32_t kClimbClamp = 1U << 12U;
 inline constexpr uint32_t kDescentClamp = 1U << 13U;
 inline constexpr uint32_t kYawClamp = 1U << 14U;
+inline constexpr uint32_t kSensorLossFailsafe = 1U << 15U;
 }  // namespace supervisor_reason
 
 struct DecisionAuditRecord {
@@ -68,6 +69,7 @@ struct SupervisorInputContext {
     bool mavlink_connected{true};
     bool is_armed{false};
     bool geofence_ok{true};
+    bool sensor_loss_failsafe{false};
     bool payload_act_requested{false};
     PayloadActuatorMask requested_actuator_mask{kActuatorNone};
     double home_n_m{0.0};

@@ -345,4 +345,179 @@ TEST(ShmBusTest, PreinitCleanupRemovesStaleShmAndSockets) {
     std::filesystem::remove_all(run_dir);
 }
 
+TEST(ShmBusTest, SingleWriterOwnershipTripleAndRingBlocksSecondWriterWithoutWipingData) {
+    // 1. Triple buffer in-process single-writer enforcement
+    {
+        const std::string shm_name =
+            gokay::make_shm_name(gokay::ChannelId::SensorRadar, unique_prefix("sw_triple"));
+        (void)gokay::unlink_shm_object(shm_name);
+
+        gokay::ShmTripleWriter<gokay::RadarAlt> writer1;
+        ASSERT_TRUE(writer1.open(shm_name, gokay::ChannelId::SensorRadar));
+
+        gokay::ShmTripleReader<gokay::RadarAlt> reader;
+        ASSERT_TRUE(reader.open(shm_name, gokay::ChannelId::SensorRadar));
+
+        gokay::RadarAlt slot1{};
+        slot1.seq = 77ULL;
+        slot1.timestamp_ns = 3'000'000'000ULL;
+        slot1.surface_dist_mm = 4321;
+        slot1.valid = 1U;
+        ASSERT_TRUE(writer1.publish(slot1));
+
+        // Second writer on the same channel MUST be rejected without wiping writer1's data
+        gokay::ShmTripleWriter<gokay::RadarAlt> writer2;
+        EXPECT_FALSE(writer2.open(shm_name, gokay::ChannelId::SensorRadar));
+        EXPECT_FALSE(writer2.is_open());
+
+        gokay::RadarAlt read_out{};
+        ASSERT_EQ(reader.read(read_out, 500'000'000ULL, 3'010'000'000ULL, false),
+                  gokay::ShmReadStatus::Ok);
+        EXPECT_EQ(read_out.seq, 77ULL);
+        EXPECT_EQ(read_out.surface_dist_mm, 4321);
+
+        // Once writer1 closes, writer2 CAN open cleanly
+        writer1.close(false);
+        ASSERT_TRUE(writer2.open(shm_name, gokay::ChannelId::SensorRadar));
+        ASSERT_TRUE(reader.reopen());
+
+        gokay::RadarAlt slot2{};
+        slot2.seq = 88ULL;
+        slot2.timestamp_ns = 4'000'000'000ULL;
+        slot2.surface_dist_mm = 8765;
+        slot2.valid = 1U;
+        ASSERT_TRUE(writer2.publish(slot2));
+        ASSERT_EQ(reader.read(read_out, 500'000'000ULL, 4'010'000'000ULL, false),
+                  gokay::ShmReadStatus::Ok);
+        EXPECT_EQ(read_out.surface_dist_mm, 8765);
+
+        reader.close();
+        writer2.close(true);
+    }
+
+    // 2. Ring buffer in-process single-writer enforcement
+    {
+        const std::string shm_name =
+            gokay::make_shm_name(gokay::ChannelId::FinalFlightCmd, unique_prefix("sw_ring"));
+        (void)gokay::unlink_shm_object(shm_name);
+
+        gokay::ShmRingWriter<gokay::FlightCommand> writer1;
+        ASSERT_TRUE(writer1.open(shm_name, gokay::ChannelId::FinalFlightCmd, 16U));
+
+        gokay::ShmRingReader<gokay::FlightCommand> reader;
+        ASSERT_TRUE(reader.open(shm_name, gokay::ChannelId::FinalFlightCmd, 16U));
+
+        gokay::FlightCommand cmd1{};
+        cmd1.seq = 55ULL;
+        cmd1.timestamp_ns = 5'000'000'000ULL;
+        cmd1.vx_mps = 1.75f;
+        ASSERT_TRUE(writer1.push(cmd1));
+
+        gokay::ShmRingWriter<gokay::FlightCommand> writer2;
+        EXPECT_FALSE(writer2.open(shm_name, gokay::ChannelId::FinalFlightCmd, 16U));
+        EXPECT_FALSE(writer2.is_open());
+
+        // Data pushed by writer1 must still be intact
+        gokay::FlightCommand popped{};
+        ASSERT_EQ(reader.pop(popped, 500'000'000ULL, 5'010'000'000ULL, false),
+                  gokay::ShmReadStatus::Ok);
+        EXPECT_EQ(popped.seq, 55ULL);
+        EXPECT_FLOAT_EQ(popped.vx_mps, 1.75f);
+
+        // After writer1 closes, writer2 CAN open cleanly
+        writer1.close(false);
+        ASSERT_TRUE(writer2.open(shm_name, gokay::ChannelId::FinalFlightCmd, 16U));
+        ASSERT_TRUE(reader.reopen());
+
+        gokay::FlightCommand cmd2{};
+        cmd2.seq = 66ULL;
+        cmd2.timestamp_ns = 6'000'000'000ULL;
+        cmd2.vx_mps = 2.5f;
+        ASSERT_TRUE(writer2.push(cmd2));
+        ASSERT_EQ(reader.pop(popped, 500'000'000ULL, 6'010'000'000ULL, false),
+                  gokay::ShmReadStatus::Ok);
+        EXPECT_EQ(popped.seq, 66ULL);
+        EXPECT_FLOAT_EQ(popped.vx_mps, 2.5f);
+
+        reader.close();
+        writer2.close(true);
+    }
+
+    // 3. Cross-process POSIX flock single-writer enforcement
+    {
+        const std::string shm_name =
+            gokay::make_shm_name(gokay::ChannelId::SensorGps, unique_prefix("sw_xproc"));
+        (void)gokay::unlink_shm_object(shm_name);
+
+        int ready_pipe[2]{-1, -1};
+        int exit_pipe[2]{-1, -1};
+        ASSERT_EQ(::pipe(ready_pipe), 0);
+        ASSERT_EQ(::pipe(exit_pipe), 0);
+
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0) {
+            ::close(ready_pipe[0]);
+            ::close(exit_pipe[1]);
+            gokay::ShmTripleWriter<gokay::GpsRtk> child_writer;
+            const bool ok = child_writer.open(shm_name, gokay::ChannelId::SensorGps);
+            if (ok) {
+                gokay::GpsRtk gps{};
+                gps.seq = 909ULL;
+                gps.timestamp_ns = 7'000'000'000ULL;
+                gps.north_mm = 123456;
+                gps.valid = 1U;
+                (void)child_writer.publish(gps);
+            }
+            const uint8_t flag = ok ? 1U : 0U;
+            if (::write(ready_pipe[1], &flag, 1) != 1) {
+                child_writer.close(false);
+                ::close(ready_pipe[1]);
+                ::close(exit_pipe[0]);
+                ::_exit(2);
+            }
+            uint8_t done = 0U;
+            const ssize_t rn = ::read(exit_pipe[0], &done, 1);
+            (void)rn;
+            child_writer.close(false);
+            ::close(ready_pipe[1]);
+            ::close(exit_pipe[0]);
+            ::_exit(ok ? 0 : 1);
+        }
+
+        ::close(ready_pipe[1]);
+        ::close(exit_pipe[0]);
+        uint8_t ready_flag = 0U;
+        ASSERT_EQ(::read(ready_pipe[0], &ready_flag, 1), 1);
+        ASSERT_EQ(ready_flag, 1U);
+
+        // Parent's in-process registry does NOT have shm_name, so flock MUST block open()
+        gokay::ShmTripleWriter<gokay::GpsRtk> parent_writer;
+        EXPECT_FALSE(parent_writer.open(shm_name, gokay::ChannelId::SensorGps));
+        EXPECT_FALSE(parent_writer.is_open());
+
+        // Child's published data must still be intact
+        gokay::ShmTripleReader<gokay::GpsRtk> reader;
+        ASSERT_TRUE(reader.open(shm_name, gokay::ChannelId::SensorGps));
+        gokay::GpsRtk gps_out{};
+        ASSERT_EQ(reader.read(gps_out, 500'000'000ULL, 7'010'000'000ULL, true),
+                  gokay::ShmReadStatus::Ok);
+        EXPECT_EQ(gps_out.seq, 909ULL);
+        EXPECT_EQ(gps_out.north_mm, 123456);
+        reader.close();
+
+        // Release child process and verify parent can now acquire ownership cleanly
+        const uint8_t go = 1U;
+        ASSERT_EQ(::write(exit_pipe[1], &go, 1), 1);
+        ::close(ready_pipe[0]);
+        ::close(exit_pipe[1]);
+        int wstatus = 0;
+        ASSERT_EQ(::waitpid(child, &wstatus, 0), child);
+        ASSERT_TRUE(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+
+        ASSERT_TRUE(parent_writer.open(shm_name, gokay::ChannelId::SensorGps));
+        parent_writer.close(true);
+    }
+}
+
 }  // namespace

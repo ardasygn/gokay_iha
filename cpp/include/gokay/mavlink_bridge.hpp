@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +38,13 @@ struct BridgeBatteryTelemetry {
     uint64_t timestamp_ns{0ULL};
 };
 
+using BatteryTelemetry = BridgeBatteryTelemetry;
+
+/**
+ * Decoded optical flow telemetry from MAVLink OPTICAL_FLOW / OPTICAL_FLOW_RAD.
+ * TELEMETRY-ONLY: exposed for logging/diagnostics and NOT fused into the FlightCore
+ * primary navigation/control loop.
+ */
 struct BridgeOpticalFlowTelemetry {
     bool valid{false};
     float flow_comp_m_x{0.0f};
@@ -54,6 +62,8 @@ struct BridgeShmConfig {
     std::string shm_sensor_radar{std::string(config::kShmSensorRadar)};
     std::string shm_sensor_motors{std::string(config::kShmSensorMotors)};
     std::string shm_sensor_lidar{std::string(config::kShmSensorLidar)};
+    std::string shm_battery_status{std::string(config::kShmBatteryStatus)};
+    std::string shm_safety_status{std::string(config::kShmSafetyStatus)};
 };
 
 struct MavlinkBridgeConfig {
@@ -81,14 +91,39 @@ bool apply_mavlink_rt_hardening(int core_id = 3, int fifo_prio = 65) noexcept;
  */
 class PixhawkMavlinkBridge {
 public:
+    using BatteryCallback = std::function<void(const BatteryTelemetry&)>;
+
     explicit PixhawkMavlinkBridge(MavlinkBridgeConfig cfg = {});
     ~PixhawkMavlinkBridge();
 
     PixhawkMavlinkBridge(const PixhawkMavlinkBridge&) = delete;
     PixhawkMavlinkBridge& operator=(const PixhawkMavlinkBridge&) = delete;
 
+    /** Registers a callback invoked on every valid SYS_STATUS / BATTERY_STATUS update. */
+    void set_battery_callback(BatteryCallback cb);
+
     /** Opens serial port exclusively via flock(LOCK_EX|LOCK_NB) + ioctl(TIOCEXCL). */
     bool open_serial(std::string_view device_path, int baudrate = 921600);
+
+    /**
+     * Checks 0x02 SHM_SAFETY_STATUS for active safetyd UART ownership (non-destructive peek).
+     * Returns true only when uart_owner_state == GOKAY_UART_OWNER_SAFETYD, daemon_pid > 1 is alive,
+     * and timestamp_ns is within `stale_timeout_ns` of `now_ns`. Absent SHM returns false.
+     */
+    [[nodiscard]] static bool is_safetyd_holding_uart(
+        std::string_view shm_safety_status_name,
+        uint64_t now_ns,
+        uint64_t stale_timeout_ns = 500'000'000ULL);
+
+    /**
+     * Single-writer guarded serial open (Issue #30): refuses with EBUSY if gokay_safetyd is
+     * actively holding the UART per 0x02 SHM_SAFETY_STATUS (even under root/CAP_SYS_ADMIN).
+     */
+    bool open_serial_guarded(std::string_view device_path,
+                             int baudrate,
+                             std::string_view shm_safety_status_name,
+                             uint64_t now_ns,
+                             uint64_t stale_timeout_ns = 500'000'000ULL);
 
     /** Opens non-blocking UDP socket bound to `bind_port` (0 = ephemeral) targeting `peer_ip:peer_port`. */
     bool open_udp(std::string_view bind_ip,
@@ -98,8 +133,17 @@ public:
 
     void set_udp_peer(std::string_view peer_ip, uint16_t peer_port);
 
-    /** Attaches POSIX SHM channels (0x0C, 0x05..0x08 owned writers; 0x03, 0x04 lazy/existing readers). */
-    bool open_shm(const BridgeShmConfig& shm_cfg, bool create_sensor_writers = true);
+    /**
+     * Attaches POSIX SHM channels (0x0C heartbeat writer; 0x03, 0x04 lazy/existing readers).
+     * `create_sensor_writers` defaults to FALSE to avoid single-writer SHM collisions with
+     * standalone sensor drivers (0x05..0x08). Pass `true` only when MAVLink is the exclusive
+     * producer for those sensor channels (also enables 0x0D battery writer).
+     * Pass `create_battery_writer = true` to own 0x0D SHM_BATTERY_STATUS even when standalone
+     * drivers own 0x05..0x08.
+     */
+    bool open_shm(const BridgeShmConfig& shm_cfg,
+                  bool create_sensor_writers = false,
+                  bool create_battery_writer = false);
 
     void close(bool unlink_owned_shm = false) noexcept;
 
@@ -143,6 +187,8 @@ public:
 
     [[nodiscard]] bool is_transport_open() const noexcept { return fd_ >= 0; }
     [[nodiscard]] bool uart_lock_held() const noexcept { return uart_lock_held_; }
+    [[nodiscard]] bool owns_sensor_writers() const noexcept { return owns_sensor_writers_; }
+    [[nodiscard]] bool owns_battery_writer() const noexcept { return owns_battery_writer_; }
     [[nodiscard]] uint16_t local_udp_port() const noexcept { return local_udp_port_; }
     [[nodiscard]] int last_errno() const noexcept { return last_errno_; }
 
@@ -172,6 +218,7 @@ public:
     [[nodiscard]] const BridgeBatteryTelemetry& last_battery() const noexcept {
         return last_battery_;
     }
+    /** Telemetry-only optical flow snapshot (not fused into FlightCore control loop). */
     [[nodiscard]] const BridgeOpticalFlowTelemetry& last_optical_flow() const noexcept {
         return last_flow_;
     }
@@ -179,6 +226,9 @@ public:
     [[nodiscard]] const RadarAlt& last_radar_slot() const noexcept { return last_radar_slot_; }
     [[nodiscard]] const MotorImu& last_motor_slot() const noexcept { return last_motor_slot_; }
     [[nodiscard]] const LidarScan& last_lidar_slot() const noexcept { return last_lidar_slot_; }
+    [[nodiscard]] const BatteryStatus& last_battery_slot() const noexcept {
+        return last_battery_slot_;
+    }
 
     [[nodiscard]] int tx_raw_bytes_for_test(const uint8_t* data, std::size_t len) noexcept {
         return write_transport(data, len);
@@ -188,6 +238,7 @@ private:
     int write_transport(const uint8_t* data, std::size_t len) noexcept;
     void handle_decoded_message(const gokay_mavlink_msg_t& msg, uint64_t now_ns);
     void publish_heartbeat_shm(uint64_t now_ns);
+    void publish_battery_shm(uint64_t now_ns);
 
     MavlinkBridgeConfig cfg_;
     BridgeShmConfig shm_cfg_;
@@ -211,6 +262,7 @@ private:
     uint64_t motors_seq_{0ULL};
     uint64_t lidar_seq_{0ULL};
     uint64_t hb_shm_seq_{0ULL};
+    uint64_t battery_seq_{0ULL};
 
     bool pixhawk_connected_{false};
     bool autopilot_armed_{false};
@@ -255,16 +307,19 @@ private:
     gokay_mav_obstacle_distance_t last_obstacle_{};
     bool obstacle_valid_{false};
     BridgeBatteryTelemetry last_battery_{};
+    BatteryCallback battery_cb_{};
     BridgeOpticalFlowTelemetry last_flow_{};
 
     GpsRtk last_gps_slot_{};
     RadarAlt last_radar_slot_{};
     MotorImu last_motor_slot_{};
     LidarScan last_lidar_slot_{};
+    BatteryStatus last_battery_slot_{};
 
     // POSIX SHM channels
     bool shm_opened_{false};
     bool owns_sensor_writers_{false};
+    bool owns_battery_writer_{false};
     ShmRingReader<FlightCommand> cmd_reader_;
     ShmRingReader<EmergencyOverride> override_reader_;
     ShmTripleWriter<MavlinkHeartbeat> hb_writer_;
@@ -272,6 +327,7 @@ private:
     ShmTripleWriter<RadarAlt> radar_writer_;
     ShmTripleWriter<MotorImu> motors_writer_;
     ShmTripleWriter<LidarScan> lidar_writer_;
+    ShmTripleWriter<BatteryStatus> battery_writer_;
 };
 
 }  // namespace gokay

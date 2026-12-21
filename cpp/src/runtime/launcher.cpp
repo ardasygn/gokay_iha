@@ -9,6 +9,7 @@
 #include <thread>
 
 #ifdef __unix__
+#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
 #include <sys/types.h>
@@ -32,6 +33,44 @@ bool contains_python_ref(const std::string& s) {
     }
     return false;
 }
+
+#ifdef __unix__
+void record_wait_status(ManagedProcess& mp, int status) noexcept {
+    mp.running = false;
+    if (WIFEXITED(status)) {
+        mp.exit_code = WEXITSTATUS(status);
+        mp.term_signal = 0;
+        mp.exited_cleanly = (mp.exit_code == 0);
+    } else if (WIFSIGNALED(status)) {
+        mp.exit_code = -1;
+        mp.term_signal = WTERMSIG(status);
+        mp.exited_cleanly = false;
+    } else {
+        mp.exit_code = -1;
+        mp.term_signal = 0;
+        mp.exited_cleanly = false;
+    }
+}
+
+bool create_cloexec_pipe(int fds[2]) noexcept {
+#ifdef __linux__
+    return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+    if (::pipe(fds) != 0) {
+        return false;
+    }
+    if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
+        ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+        const int saved = errno;
+        ::close(fds[0]);
+        ::close(fds[1]);
+        errno = saved;
+        return false;
+    }
+    return true;
+#endif
+}
+#endif
 
 }  // namespace
 
@@ -286,33 +325,127 @@ bool ProcessLauncher::run_preinit(std::string_view shm_prefix, std::string_view 
 
 bool ProcessLauncher::launch_all(const std::vector<ProcessSpec>& specs) {
 #ifdef __unix__
+    last_error_.clear();
     stop_all(500U);
     procs_.clear();
     procs_.reserve(specs.size());
 
+    if (specs.empty()) {
+        last_error_ = "Process plan is empty";
+        return false;
+    }
+
     for (const auto& sp : specs) {
-        if (contains_python_ref(sp.binary_path)) {
+        if (sp.name.empty() || sp.binary_path.empty()) {
+            last_error_ = "ProcessSpec missing name or binary_path";
             stop_all(500U);
             return false;
         }
+        if (contains_python_ref(sp.name) || contains_python_ref(sp.binary_path)) {
+            last_error_ = "Python binary prohibited in native process plan: " + sp.binary_path;
+            stop_all(500U);
+            return false;
+        }
+        for (const auto& a : sp.args) {
+            if (contains_python_ref(a)) {
+                last_error_ = "Python argument prohibited in native process plan: " + a;
+                stop_all(500U);
+                return false;
+            }
+        }
+
+        // Pre-build argv in parent before fork() to avoid post-fork heap allocation
+        std::vector<char*> argv_exec;
+        argv_exec.reserve(sp.args.size() + 2U);
+        argv_exec.push_back(const_cast<char*>(sp.binary_path.c_str()));
+        for (const auto& arg : sp.args) {
+            argv_exec.push_back(const_cast<char*>(arg.c_str()));
+        }
+        argv_exec.push_back(nullptr);
+
+        int exec_pipe[2] = {-1, -1};
+        if (!create_cloexec_pipe(exec_pipe)) {
+            const int err = errno;
+            last_error_ = "pipe2(O_CLOEXEC) failed for '" + sp.name + "': errno=" +
+                          std::to_string(err) + " (" + std::strerror(err) + ")";
+            stop_all(500U);
+            return false;
+        }
+
         const pid_t pid = ::fork();
         if (pid < 0) {
+            const int err = errno;
+            ::close(exec_pipe[0]);
+            ::close(exec_pipe[1]);
+            last_error_ = "fork() failed for '" + sp.name + "': errno=" +
+                          std::to_string(err) + " (" + std::strerror(err) + ")";
             stop_all(500U);
             return false;
         }
         if (pid == 0) {
+            ::close(exec_pipe[0]);
             (void)apply_process_affinity_and_scheduler(
                 0, sp.cpu_cores, sp.use_sched_fifo, sp.fifo_priority);
 
-            std::vector<char*> argv_exec;
-            argv_exec.reserve(sp.args.size() + 2U);
-            argv_exec.push_back(const_cast<char*>(sp.binary_path.c_str()));
-            for (const auto& arg : sp.args) {
-                argv_exec.push_back(const_cast<char*>(arg.c_str()));
-            }
-            argv_exec.push_back(nullptr);
             ::execv(sp.binary_path.c_str(), argv_exec.data());
+            const int exec_err = errno;
+            const char* p = reinterpret_cast<const char*>(&exec_err);
+            std::size_t rem = sizeof(exec_err);
+            while (rem > 0U) {
+                const ssize_t nw = ::write(exec_pipe[1], p, rem);
+                if (nw < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                p += nw;
+                rem -= static_cast<std::size_t>(nw);
+            }
+            ::close(exec_pipe[1]);
             ::_exit(127);
+        }
+
+        // Parent: wait on CLOEXEC pipe for execv() result (0 bytes = success, sizeof(int) = errno)
+        ::close(exec_pipe[1]);
+        int child_exec_errno = 0;
+        std::size_t total_read = 0U;
+        char* out_buf = reinterpret_cast<char*>(&child_exec_errno);
+        while (total_read < sizeof(child_exec_errno)) {
+            const ssize_t nr =
+                ::read(exec_pipe[0], out_buf + total_read, sizeof(child_exec_errno) - total_read);
+            if (nr < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (nr == 0) {
+                break;  // EOF: O_CLOEXEC closed write end on successful execv()
+            }
+            total_read += static_cast<std::size_t>(nr);
+        }
+        ::close(exec_pipe[0]);
+
+        if (total_read > 0U) {
+            int st = 0;
+            while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+            }
+            const int reported_errno =
+                (total_read == sizeof(child_exec_errno)) ? child_exec_errno : EIO;
+            ManagedProcess failed_mp{};
+            failed_mp.spec = sp;
+            failed_mp.pid = static_cast<int>(pid);
+            failed_mp.running = false;
+            failed_mp.exec_errno = reported_errno;
+            record_wait_status(failed_mp, st);
+            procs_.push_back(std::move(failed_mp));
+
+            last_error_ = "execv() failed for '" + sp.name + "' (" + sp.binary_path +
+                          "): errno=" + std::to_string(reported_errno) + " (" +
+                          std::strerror(reported_errno) + ")";
+            stop_all(500U);
+            return false;
         }
 
         ManagedProcess mp{};
@@ -326,12 +459,59 @@ bool ProcessLauncher::launch_all(const std::vector<ProcessSpec>& specs) {
         if (sp.startup_delay_ms > 0U) {
             std::this_thread::sleep_for(std::chrono::milliseconds(sp.startup_delay_ms));
         }
+
+        // Verify newly launched daemon did not exit or crash during startup window
+        int status = 0;
+        ManagedProcess& launched = procs_.back();
+        const pid_t wr = ::waitpid(static_cast<pid_t>(launched.pid), &status, WNOHANG);
+        if (wr == static_cast<pid_t>(launched.pid)) {
+            record_wait_status(launched, status);
+            std::ostringstream oss;
+            oss << "Process '" << sp.name << "' (" << sp.binary_path
+                << ") exited prematurely during startup (exit_code=" << launched.exit_code
+                << ", term_signal=" << launched.term_signal << ")";
+            last_error_ = oss.str();
+            stop_all(500U);
+            return false;
+        }
+        if (wr < 0 && errno == ECHILD) {
+            launched.running = false;
+            last_error_ = "Process '" + sp.name + "' vanished during startup (ECHILD)";
+            stop_all(500U);
+            return false;
+        }
+
+        // Check if any previously launched critical process crashed while starting this one
+        poll_children();
+        for (const auto& prev : procs_) {
+            if (prev.spec.critical && !prev.running) {
+                std::ostringstream oss;
+                oss << "Critical process '" << prev.spec.name
+                    << "' crashed during stack startup (exit_code=" << prev.exit_code
+                    << ", term_signal=" << prev.term_signal << ")";
+                last_error_ = oss.str();
+                stop_all(500U);
+                return false;
+            }
+        }
     }
 
     poll_children();
+    for (const auto& mp : procs_) {
+        if (!mp.running) {
+            std::ostringstream oss;
+            oss << "Process '" << mp.spec.name
+                << "' is not running after launch (exit_code=" << mp.exit_code
+                << ", term_signal=" << mp.term_signal << ")";
+            last_error_ = oss.str();
+            stop_all(500U);
+            return false;
+        }
+    }
     return true;
 #else
     (void)specs;
+    last_error_ = "ProcessLauncher requires POSIX/Linux";
     return false;
 #endif
 }
@@ -344,7 +524,9 @@ void ProcessLauncher::poll_children() noexcept {
         }
         int status = 0;
         const pid_t wr = ::waitpid(static_cast<pid_t>(mp.pid), &status, WNOHANG);
-        if (wr == static_cast<pid_t>(mp.pid) || (wr < 0 && errno == ECHILD)) {
+        if (wr == static_cast<pid_t>(mp.pid)) {
+            record_wait_status(mp, status);
+        } else if (wr < 0 && errno == ECHILD) {
             mp.running = false;
         }
     }
@@ -384,8 +566,9 @@ void ProcessLauncher::stop_all(uint32_t grace_ms) noexcept {
         if (mp.running && mp.pid > 0) {
             ::kill(static_cast<pid_t>(mp.pid), SIGKILL);
             int st = 0;
-            (void)::waitpid(static_cast<pid_t>(mp.pid), &st, 0);
-            mp.running = false;
+            while (::waitpid(static_cast<pid_t>(mp.pid), &st, 0) < 0 && errno == EINTR) {
+            }
+            record_wait_status(mp, st);
         }
     }
 #else

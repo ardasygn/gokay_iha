@@ -10,8 +10,33 @@
 
 namespace gokay {
 
-RangefinderUartDriver::RangefinderUartDriver(RangefinderModel model, bool simulation_mode)
-    : model_(model), simulation_mode_(simulation_mode) {}
+RangefinderUartDriver::RangefinderUartDriver(RangefinderModel model,
+                                             bool simulation_mode,
+                                             RangefinderConfig cfg)
+    : model_(model), simulation_mode_(simulation_mode), cfg_(cfg) {
+    if (cfg_.nominal_period_ns == 0ULL) {
+        cfg_.nominal_period_ns = 10'000'000ULL;
+    }
+    if (cfg_.min_dt_ns == 0ULL) {
+        cfg_.min_dt_ns = 1'000'000ULL;
+    }
+    if (cfg_.max_dt_ns < cfg_.min_dt_ns) {
+        cfg_.max_dt_ns = 1'000'000'000ULL;
+    }
+}
+
+bool RangefinderUartDriver::is_stale(uint64_t now_ns) const noexcept {
+    if (!has_prev_hw_dist_ || prev_hw_ts_ns_ == 0ULL) {
+        return true;
+    }
+    if (now_ns == 0ULL) {
+        now_ns = monotonic_now_ns();
+    }
+    if (now_ns <= prev_hw_ts_ns_) {
+        return false;
+    }
+    return (now_ns - prev_hw_ts_ns_) > cfg_.stale_timeout_ns;
+}
 
 RangefinderUartDriver::~RangefinderUartDriver() {
     close(false);
@@ -112,21 +137,82 @@ RangefinderUartDriver::encode_tfmini_frame(uint16_t distance_cm,
     return f;
 }
 
-void RangefinderUartDriver::apply_decoded_sample(const TfMiniSample& s, uint64_t now_ns) noexcept {
+void RangefinderUartDriver::apply_decoded_batch(const TfMiniSample* samples,
+                                                std::size_t count,
+                                                uint64_t batch_end_ns) noexcept {
+    if (samples == nullptr || count == 0U) {
+        return;
+    }
+    if (count == 1U) {
+        apply_decoded_sample(samples[0], batch_end_ns);
+        return;
+    }
+
+    const uint64_t nominal_step = cfg_.nominal_period_ns;
+    if (has_prev_hw_dist_) {
+        if (batch_end_ns <= prev_hw_ts_ns_) {
+            // Non-monotonic batch timestamp: let apply_decoded_sample guard dt <= 0 safely.
+            for (std::size_t i = 0U; i < count; ++i) {
+                apply_decoded_sample(samples[i], batch_end_ns);
+            }
+            return;
+        }
+        const uint64_t avail_ns = batch_end_ns - prev_hw_ts_ns_;
+        const uint64_t ideal_span = static_cast<uint64_t>(count) * nominal_step;
+        if (avail_ns >= ideal_span) {
+            for (std::size_t i = 0U; i < count; ++i) {
+                const uint64_t offset = static_cast<uint64_t>(count - 1U - i) * nominal_step;
+                apply_decoded_sample(samples[i], batch_end_ns - offset);
+            }
+        } else {
+            const uint64_t base_ts = prev_hw_ts_ns_;
+            for (std::size_t i = 0U; i < count; ++i) {
+                const uint64_t ts =
+                    (i + 1U == count)
+                        ? batch_end_ns
+                        : (base_ts +
+                           (avail_ns * static_cast<uint64_t>(i + 1U)) / static_cast<uint64_t>(count));
+                apply_decoded_sample(samples[i], ts);
+            }
+        }
+        return;
+    }
+
+    // First batch ever: step backwards from batch_end_ns by nominal sensor period so
+    // consecutive frames in the batch have strictly monotonic, realistic timestamps.
+    const uint64_t ideal_backspan = static_cast<uint64_t>(count - 1U) * nominal_step;
+    const uint64_t eff_step =
+        (batch_end_ns > ideal_backspan)
+            ? nominal_step
+            : (batch_end_ns / static_cast<uint64_t>(count));
+    for (std::size_t i = 0U; i < count; ++i) {
+        const uint64_t offset = static_cast<uint64_t>(count - 1U - i) * eff_step;
+        apply_decoded_sample(samples[i], batch_end_ns - offset);
+    }
+}
+
+void RangefinderUartDriver::apply_decoded_sample(const TfMiniSample& s,
+                                                 uint64_t frame_ts_ns) noexcept {
     latest_sample_ = s;
     const int32_t dist_mm = static_cast<int32_t>(s.distance_cm) * 10;
     int32_t vel_mmps = 0;
-    if (s.valid && has_prev_hw_dist_ && now_ns > prev_hw_ts_ns_) {
-        const double dt_s = static_cast<double>(now_ns - prev_hw_ts_ns_) / 1e9;
-        if (dt_s >= 0.001 && dt_s <= 1.0) {
+    bool vel_valid = false;
+    if (s.valid && has_prev_hw_dist_ && frame_ts_ns > prev_hw_ts_ns_) {
+        const uint64_t dt_ns = frame_ts_ns - prev_hw_ts_ns_;
+        if (dt_ns >= cfg_.min_dt_ns && dt_ns <= cfg_.max_dt_ns) {
+            const double dt_s = static_cast<double>(dt_ns) / 1e9;
             vel_mmps = static_cast<int32_t>(
                 std::llround(static_cast<double>(dist_mm - prev_hw_dist_mm_) / dt_s));
+            vel_valid = true;
         }
     }
+    last_velocity_valid_ = vel_valid;
     if (s.valid) {
-        has_prev_hw_dist_ = true;
-        prev_hw_dist_mm_ = dist_mm;
-        prev_hw_ts_ns_ = now_ns;
+        if (!has_prev_hw_dist_ || frame_ts_ns >= prev_hw_ts_ns_) {
+            has_prev_hw_dist_ = true;
+            prev_hw_dist_mm_ = dist_mm;
+            prev_hw_ts_ns_ = frame_ts_ns;
+        }
     }
 
     uint16_t qual_pct = 0U;
@@ -139,7 +225,7 @@ void RangefinderUartDriver::apply_decoded_sample(const TfMiniSample& s, uint64_t
 
     latest_slot_ = RadarAlt{};
     latest_slot_.seq = ++seq_;
-    latest_slot_.timestamp_ns = now_ns;
+    latest_slot_.timestamp_ns = frame_ts_ns;
     latest_slot_.surface_dist_mm = dist_mm;
     latest_slot_.vertical_vel_mmps = vel_mmps;
     latest_slot_.signal_quality_pct = qual_pct;
@@ -153,7 +239,11 @@ std::size_t RangefinderUartDriver::feed_bytes(std::span<const uint8_t> bytes, ui
         now_ns = monotonic_now_ns();
     }
 
+    constexpr std::size_t kBatchCap = 128U;
+    std::array<TfMiniSample, kBatchCap> batch{};
+    std::size_t batch_count = 0U;
     std::size_t decoded_count = 0U;
+
     for (uint8_t b : bytes) {
         if (ring_count_ == kRingCapacity) {
             uint8_t dummy = 0U;
@@ -219,8 +309,16 @@ std::size_t RangefinderUartDriver::feed_bytes(std::span<const uint8_t> bytes, ui
 
             ++valid_frames_;
             ++decoded_count;
-            apply_decoded_sample(sample, now_ns);
+            batch[batch_count++] = sample;
+            if (batch_count == kBatchCap) {
+                apply_decoded_batch(batch.data(), batch_count, now_ns);
+                batch_count = 0U;
+            }
         }
+    }
+
+    if (batch_count > 0U) {
+        apply_decoded_batch(batch.data(), batch_count, now_ns);
     }
 
     if (decoded_count > 0U && shm_writer_.is_open()) {
@@ -237,20 +335,25 @@ std::size_t RangefinderUartDriver::poll_uart(uint64_t now_ns) {
         now_ns = monotonic_now_ns();
     }
 
-    std::size_t total_decoded = 0U;
-    uint8_t buf[128];
-    for (int round = 0; round < 8; ++round) {
+    // Aggregate all available bytes from this poll cycle into one stack buffer so
+    // feed_bytes() assigns strictly monotonic timestamps across the entire burst.
+    uint8_t buf[512];
+    std::size_t total_read = 0U;
+    for (int round = 0; round < 8 && total_read < sizeof(buf); ++round) {
         struct pollfd pfd{uart_fd_, POLLIN, 0};
         if (::poll(&pfd, 1, 0) <= 0 || (pfd.revents & POLLIN) == 0) {
             break;
         }
-        const ssize_t n = ::read(uart_fd_, buf, sizeof(buf));
+        const ssize_t n = ::read(uart_fd_, buf + total_read, sizeof(buf) - total_read);
         if (n <= 0) {
             break;
         }
-        total_decoded += feed_bytes(std::span<const uint8_t>(buf, static_cast<std::size_t>(n)), now_ns);
+        total_read += static_cast<std::size_t>(n);
     }
-    return total_decoded;
+    if (total_read == 0U) {
+        return 0U;
+    }
+    return feed_bytes(std::span<const uint8_t>(buf, total_read), now_ns);
 }
 
 void RangefinderUartDriver::set_simulated_reading(float distance_m,

@@ -59,11 +59,15 @@ public:
     ShmMapping(ShmMapping&& other) noexcept;
     ShmMapping& operator=(ShmMapping&& other) noexcept;
 
-    bool open_create_rw(std::string_view shm_name, std::size_t byte_size, bool zero_and_prefault = true);
+    bool open_create_rw(std::string_view shm_name,
+                        std::size_t byte_size,
+                        bool zero_and_prefault = true,
+                        bool exclusive_writer = true);
     bool open_existing_rw(std::string_view shm_name, std::size_t min_byte_size);
     void close(bool unlink_on_close = false) noexcept;
 
     [[nodiscard]] bool is_open() const noexcept { return ptr_ != nullptr; }
+    [[nodiscard]] bool holds_writer_lock() const noexcept { return owns_writer_lock_; }
     [[nodiscard]] void* data() noexcept { return ptr_; }
     [[nodiscard]] const void* data() const noexcept { return ptr_; }
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
@@ -75,6 +79,8 @@ private:
     std::size_t size_ = 0U;
     int fd_ = -1;
     int last_errno_ = 0;
+    bool owns_writer_lock_ = false;
+    std::string writer_lock_key_;
     std::string name_;
 };
 
@@ -108,7 +114,7 @@ public:
 
     bool open(std::string_view shm_name, ChannelId channel, uint32_t writer_pid = 0U) {
         close(false);
-        if (!mapping_.open_create_rw(shm_name, sizeof(Region), true)) {
+        if (!mapping_.open_create_rw(shm_name, sizeof(Region), true, true)) {
             return false;
         }
         channel_ = channel;
@@ -127,12 +133,13 @@ public:
         writer_idx_ = 1U;
     }
 
-    bool publish(SlotT slot) noexcept {
+    bool publish(const SlotT& slot) noexcept {
         if (!mapping_.is_open()) {
             return false;
         }
-        stamp_slot_crc32(slot);
-        return publish_raw(slot);
+        SlotT copy = slot;
+        stamp_slot_crc32(copy);
+        return publish_raw(copy);
     }
 
     /** Publishes `slot` without recomputing `slot.crc32` (for fault-injection tests). */
@@ -146,6 +153,7 @@ public:
     }
 
     [[nodiscard]] bool is_open() const noexcept { return mapping_.is_open(); }
+    [[nodiscard]] int last_errno() const noexcept { return mapping_.last_errno(); }
     [[nodiscard]] ShmTripleHeader* mutable_header() noexcept {
         return mapping_.is_open() ? &region()->hdr : nullptr;
     }
@@ -275,7 +283,7 @@ public:
         }
         const std::size_t total_bytes =
             sizeof(ShmRingHeader) + static_cast<std::size_t>(capacity) * sizeof(SlotT);
-        if (!mapping_.open_create_rw(shm_name, total_bytes, true)) {
+        if (!mapping_.open_create_rw(shm_name, total_bytes, true, true)) {
             return false;
         }
         capacity_ = capacity;
@@ -295,9 +303,10 @@ public:
         capacity_ = 0U;
     }
 
-    bool push(SlotT slot) noexcept {
-        stamp_slot_crc32(slot);
-        return push_raw(slot);
+    bool push(const SlotT& slot) noexcept {
+        SlotT copy = slot;
+        stamp_slot_crc32(copy);
+        return push_raw(copy);
     }
 
     bool push_raw(const SlotT& slot) noexcept {
@@ -316,6 +325,7 @@ public:
     }
 
     [[nodiscard]] bool is_open() const noexcept { return mapping_.is_open(); }
+    [[nodiscard]] int last_errno() const noexcept { return mapping_.last_errno(); }
     [[nodiscard]] uint64_t dropped_count() const noexcept {
         return mapping_.is_open() ? header()->dropped_count : 0ULL;
     }

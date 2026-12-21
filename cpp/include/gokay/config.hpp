@@ -118,5 +118,6 @@ inline constexpr std::string_view kShmSensorLidar = "/gokay_sns_lidar";
 inline constexpr std::string_view kShmVisionTarget = "/gokay_vision_target";
 inline constexpr std::string_view kShmModuleIdentity = "/gokay_module_id";
 inline constexpr std::string_view kShmMavlinkHeartbeat = "/gokay_mavlink_hb";
+inline constexpr std::string_view kShmBatteryStatus = "/gokay_sns_battery";
 
 }  // namespace gokay::config

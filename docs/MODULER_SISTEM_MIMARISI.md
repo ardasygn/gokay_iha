@@ -1,19 +1,19 @@
 # GÖKAY İHA — Modüler Faydalı Yük Sistem Mimarisi (`MODULER_SISTEM_MIMARISI.md`)
 
-> **Durum:** Güncellenmiş Mimari Belge — `PARÇA.docx` Restorasyonu (Issue `#3`, [ADR-008](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/ARCHITECTURE_DECISIONS.md#L278-L307), [ADR-009](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/ARCHITECTURE_DECISIONS.md#L310-L336))  
-> **Dayanak Kaynaklar:** [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx), [ee info.txt](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/ee%20info.txt), [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IPC_CONTRACT.md), [module_interface.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/module_interface.hpp), [module_profiles.cpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/src/control/module_profiles.cpp)
+> **Durum:** Güncellenmiş Mimari Belge — `PARÇA.docx` Restorasyonu (Issue `#3`, [ADR-008](./ARCHITECTURE_DECISIONS.md#L278-L307), [ADR-009](./ARCHITECTURE_DECISIONS.md#L310-L336))  
+> **Dayanak Kaynaklar:** [PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx), [ee info.txt](../elektronik%20devre%20bilgi/ee%20info.txt), [IPC_CONTRACT.md](./IPC_CONTRACT.md), [module_interface.hpp](../cpp/include/gokay/module_interface.hpp), [module_profiles.cpp](../cpp/src/control/module_profiles.cpp)
 
 > [!WARNING]
-> **DOĞRULANMAMIŞ DONANIM (UNVERIFIED BOM) UYARILARI:**  
-> 1. **Fiziksel NFC Okuyucu Yoktur:** [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx) içinde yalnızca 1 adet `MODÜL BAĞLANTI KONNEKTÖRÜ` yer almaktadır; **fiziksel NFC okuyucu çipi (PN532 / RC522 vb.), haberleşme veriyolu (I2C / SPI / UART) ve GPIO pinout bilgisi BOM'da tanımlı değildir**. Donanım ekibi fiziksel NFC donanımını BOM'a işleyene kadar `GOKAY_MODULE_PROVIDER_HW_NFC` (Issue `#4`) devre dışı tutulur; sistem donanımdan bağımsız `IModuleProfile` ve `NONE (SAFE_IDLE)` / `SIM_FILE` konfigürasyon sağlayıcısı ile çalışır.  
+> **DOĞRULANMAMIŞ DONANIM (UNVERIFIED BOM) & AÇIK DONANIM BLOKERİ UYARILARI:**  
+> 1. **Fiziksel NFC Okuyucu Yoktur:** [PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx) içinde yalnızca 1 adet `MODÜL BAĞLANTI KONNEKTÖRÜ` yer almaktadır; **fiziksel NFC okuyucu çipi (PN532 / RC522 vb.), haberleşme veriyolu (I2C / SPI / UART) ve GPIO pinout bilgisi BOM'da tanımlı değildir**. Donanım ekibi fiziksel NFC donanımını BOM'a işleyene kadar `GOKAY_MODULE_PROVIDER_HW_NFC` (Issue `#4`) fail-closed `NONE` (`SAFE_IDLE`) durumunda tutulur; sistem donanımdan bağımsız `IModuleProfile` ve `NONE (SAFE_IDLE)` / `SIM_FILE` konfigürasyon sağlayıcısı ile çalışır.  
 > 2. **YG Hattı Korozyon Uzaklaştırma BOM-Boştur:** `PARÇA.docx` içinde `FAYDALI YÜK AVİYONİĞİ (GÖREV: YÜKSEK GERİLİM HATTI KOROZYON UZAKLAŞTIRMA)` başlığı altında alt parça listesi boş bırakılmıştır (`UNVERIFIED`).  
-> 3. **Güç Hattı Kritik Uyarısı (`XR 6S 30A` BMS):** BOM'daki `2× XR 6S 30A` BMS'in `30 A` sürekli deşarj limiti, 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) çok altındadır ve seri 12S uçuşta ani güç kesintisi riski taşır; BMS yalnızca şarj/dengeleme için kullanılmalı veya ana deşarj hattından bypass edilmelidir.
+> 3. **AÇIK DONANIM BLOKERİ (`2× XR 6S 30A` BMS):** BOM'daki `2× XR 6S 30A` BMS'in `30 A` sürekli deşarj limiti, 28 kg MTOW `4× Hobbywing X8 G2` quadcopter'in hover/tırmanış akımının (`~70–140+ A`) çok altındadır ve `sema1.png` / `sema2.png` çizimleri BMS bağlantı topolojisini göstermemektedir. Bağlantı tipi varsayılmaz; elektrik ekibinin güncel güç şeması + fiziksel bench doğrulaması tamamlanmadan hiçbir enerjili motor testi başlatılamaz.
 
 ---
 
 ## 1. İKA Sisteminden Modüler Faydalı Yük Mimarisine Geçiş
 
-Önceki tasarımdaki tek amaçlı 8 kg İKA ve `WGM46-A` kepçe kilidi kaldırılmıştır ([IKA_GEREKSINIMLERI.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IKA_GEREKSINIMLERI.md) arşivlenmiştir). Native C11 (`c/`) ve C++20 (`cpp/`) kod tabanında **`IKA`**, **`RELEASE_IKA`** ve **`WGM46`** sembolleri/yorumları sıfır (`0`) adettir.
+Önceki tasarımdaki tek amaçlı 8 kg İKA ve `WGM46-A` kepçe kilidi kaldırılmıştır ([IKA_GEREKSINIMLERI.md](./IKA_GEREKSINIMLERI.md) arşivlenmiştir). Native C11 (`c/`) ve C++20 (`cpp/`) kod tabanında **`IKA`**, **`RELEASE_IKA`** ve **`WGM46`** sembolleri/yorumları sıfır (`0`) adettir.
 
 Bunun yerine 28 kg MTOW **4 aktif + 2 yedek Hobbywing X8 G2** quadcopter platformu (`12S8P` Aspilsan INR18650A28 `44.4V / 22.4Ah`, `Matek FCHUB-12S V2` PDB, `Matek MikroBEC 5V/12V`), gövde altındaki modüler bağlantı arayüzü üzerinden farklı görev faydalı yüklerini ortak bir C++20 `IModuleProfile` sözleşmesi ve ortak C11 güvenlik kilidi (`PAYLOAD_ARM_INTERLOCK`) ile yönetir.
 
@@ -36,7 +36,7 @@ Bunun yerine 28 kg MTOW **4 aktif + 2 yedek Hobbywing X8 G2** quadcopter platfor
 
 ## 3. C++20 `IModuleProfile` ve `ModuleProfileManager` Sözleşmesi
 
-Tanımlar [module_interface.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/include/gokay/module_interface.hpp) ve [module_profiles.cpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/cpp/src/control/module_profiles.cpp) içindedir:
+Tanımlar [module_interface.hpp](../cpp/include/gokay/module_interface.hpp) ve [module_profiles.cpp](../cpp/src/control/module_profiles.cpp) içindedir:
 
 1. **Veri Yapıları:**
    - `PayloadSafetyContext`: `altitude_agl_m`, `tilt_deg`, `abs_vz_mps`, `is_armed`, `watchdog_ok`, `sensors_healthy`, `geofence_ok` (tüm bool bayraklar varsayılan `false` — fail-closed).
@@ -51,7 +51,7 @@ Tanımlar [module_interface.hpp](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/c
 
 ## 4. IPC Veri Akışı (`0x0A`, `0x01`, `0x02`)
 
-Modüler faydalı yük kimliği ve güvenlik kilidi, [IPC_CONTRACT.md](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/docs/IPC_CONTRACT.md) ile uyumlu **Wait-Free Triple Buffer** POSIX SHM kanalları üzerinden akar (`SeqLock` yasaktır, zaman damgası `CLOCK_MONOTONIC_RAW`, bütünlük IEEE 802.3 CRC32):
+Modüler faydalı yük kimliği ve güvenlik kilidi, [IPC_CONTRACT.md](./IPC_CONTRACT.md) ile uyumlu **Wait-Free Triple Buffer** POSIX SHM kanalları üzerinden akar (`SeqLock` yasaktır, zaman damgası `CLOCK_MONOTONIC_RAW`, bütünlük IEEE 802.3 CRC32):
 
 ```text
 [ module_mgr (Core 0) ]
@@ -71,7 +71,7 @@ Modüler faydalı yük kimliği ve güvenlik kilidi, [IPC_CONTRACT.md](file:///c
 
 ## 5. Açık Donanım Mutabakatı (`TODO(takım):`)
 
-1. **NFC Okuyucu Donanımı:** PN532 / RC522 veya 1-Wire/EEPROM ID çözümü, veriyolu (I2C/SPI/UART) ve konnektör pinout'u [PARÇA.docx](file:///c:/Users/Arda/Desktop/g%C3%B6kay-safe/elektronik%20devre%20bilgi/PAR%C3%87A.docx) içine işlenmelidir.
+1. **NFC Okuyucu Donanımı:** PN532 / RC522 veya 1-Wire/EEPROM ID çözümü, veriyolu (I2C/SPI/UART) ve konnektör pinout'u [PARÇA.docx](../elektronik%20devre%20bilgi/PAR%C3%87A.docx) içine işlenmelidir.
 2. **YG Korozyon Alt Donanım BOM'u:** YG Hattı Korozyon Uzaklaştırma görevinin gerçek aktüatör, yalıtım, güç çekişi ve ağırlık bilgileri `PARÇA.docx` içine doldurulmalıdır.
 3. **Güvenlik Rölesi & 5V BEC Akım Bütçesi:** `gokay_safetyd` kesme GPIO pin numarası ve `Matek MikroBEC (5V/12V)` üzerindeki RPi 4 + Pixhawk 6C birleşik 5V akım bütçesi sahada doğrulanmalıdır.
-4. **BMS Deşarj Güvenliği:** `XR 6S 30A` BMS modüllerinin ana itki hattından çıkarılıp yalnız şarj/dengelemeye alınması veya yüksek akımlı çözümle değiştirilmesi donanım ekibince onaylanmalıdır.
+4. **AÇIK DONANIM BLOKERİ — `2× XR 6S 30A` BMS Topolojisi:** `sema1.png` / `sema2.png` BMS kablolamasını göstermediğinden, elektrik ekibi güncel güç şeması + fiziksel bench doğrulamasıyla ana itki deşarj hattının `30 A` BMS üzerinden geçmediğini yazılı onaylamadan hiçbir enerjili motor testi yapılamaz.

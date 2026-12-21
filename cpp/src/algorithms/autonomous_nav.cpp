@@ -354,19 +354,94 @@ bool AutonomousNavigator::generate_coverage_mission(const std::vector<Waypoint2D
 
 void AutonomousNavigator::replan_from_position(float north_m, float east_m) noexcept {
     if (route_.empty() || wp_idx_ >= route_.size()) {
+        route_complete_ = true;
         return;
     }
-    std::size_t best_idx = wp_idx_;
+
+    if (route_.size() == 1U) {
+        const float d0 = std::hypot(route_[0].north_m - north_m, route_[0].east_m - east_m);
+        if (d0 <= cfg_.acceptance_radius_m) {
+            wp_idx_ = 1U;
+            route_complete_ = true;
+        } else {
+            wp_idx_ = 0U;
+            route_complete_ = false;
+        }
+        return;
+    }
+
+    // Forward-only polyline projection: never backtrack to an already-passed waypoint
+    // when an external pilot moves the vehicle forward during an override.
+    const std::size_t start_seg = (wp_idx_ > 0U) ? (wp_idx_ - 1U) : 0U;
+    std::size_t best_seg = start_seg;
+    float best_t = 0.0f;
     float best_dist = std::numeric_limits<float>::max();
-    for (std::size_t i = wp_idx_; i < route_.size(); ++i) {
-        const float d = std::hypot(route_[i].north_m - north_m, route_[i].east_m - east_m);
-        if (d < best_dist) {
+
+    for (std::size_t i = start_seg; i + 1U < route_.size(); ++i) {
+        const Waypoint2D& a = route_[i];
+        const Waypoint2D& b = route_[i + 1U];
+        const float dn = b.north_m - a.north_m;
+        const float de = b.east_m - a.east_m;
+        const float len_sq = dn * dn + de * de;
+        float t = 0.0f;
+        if (len_sq > 1e-8f) {
+            t = clamp_val(((north_m - a.north_m) * dn + (east_m - a.east_m) * de) / len_sq,
+                          0.0f,
+                          1.0f);
+        }
+        const float proj_n = a.north_m + t * dn;
+        const float proj_e = a.east_m + t * de;
+        const float d = std::hypot(north_m - proj_n, east_m - proj_e);
+
+        // Prefer later segments on near-ties so shared vertices advance forward cleanly.
+        if (d <= best_dist + 1e-3f) {
             best_dist = d;
-            best_idx = i;
+            best_seg = i;
+            best_t = t;
         }
     }
-    wp_idx_ = best_idx;
-    route_complete_ = false;
+
+    std::size_t next_idx = wp_idx_;
+    const float dist_to_first = std::hypot(route_[0].north_m - north_m, route_[0].east_m - east_m);
+    if (best_seg == 0U && wp_idx_ == 0U && best_t <= 1e-4f &&
+        dist_to_first > cfg_.acceptance_radius_m) {
+        next_idx = 0U;
+    } else {
+        next_idx = best_seg + 1U;
+    }
+
+    next_idx = std::max(next_idx, wp_idx_);
+
+    while (next_idx < route_.size()) {
+        const float dn = route_[next_idx].north_m - north_m;
+        const float de = route_[next_idx].east_m - east_m;
+        if (std::hypot(dn, de) <= cfg_.acceptance_radius_m) {
+            ++next_idx;
+            continue;
+        }
+        if (next_idx + 1U < route_.size()) {
+            const Waypoint2D& cur = route_[next_idx];
+            const Waypoint2D& nxt = route_[next_idx + 1U];
+            const float leg_dn = nxt.north_m - cur.north_m;
+            const float leg_de = nxt.east_m - cur.east_m;
+            const float leg_len_sq = leg_dn * leg_dn + leg_de * leg_de;
+            if (leg_len_sq > 1e-8f) {
+                const float dot_ahead = (north_m - cur.north_m) * leg_dn + (east_m - cur.east_m) * leg_de;
+                if (dot_ahead > 0.0f) {
+                    const float d_cur = std::hypot(dn, de);
+                    const float d_leg = point_to_segment_dist(north_m, east_m, cur, nxt);
+                    if (d_leg + 1e-3f < d_cur) {
+                        ++next_idx;
+                        continue;
+                    }
+                }
+            }
+        }
+        break;
+    }
+
+    wp_idx_ = next_idx;
+    route_complete_ = (wp_idx_ >= route_.size());
 }
 
 void AutonomousNavigator::trigger_rtl() noexcept {

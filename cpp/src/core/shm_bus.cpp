@@ -1,11 +1,14 @@
 #include "gokay/shm_bus.hpp"
 
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
 #include <utility>
 
 #ifdef __unix__
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -44,8 +47,40 @@ std::string_view base_channel_name(ChannelId channel) noexcept {
         case ChannelId::ModuleIdentity: return "gokay_module_id";
         case ChannelId::CameraFrames: return "gokay_cam_shm";
         case ChannelId::MavlinkHeartbeat: return "gokay_mavlink_hb";
+        case ChannelId::BatteryStatus: return "gokay_sns_battery";
     }
     return "gokay_unknown";
+}
+
+std::mutex& writer_registry_mutex() {
+    static std::mutex mtx;
+    return mtx;
+}
+
+std::unordered_set<std::string>& active_writer_registry() {
+    static std::unordered_set<std::string> reg;
+    return reg;
+}
+
+std::string canonical_writer_key(std::string_view shm_name) {
+    std::string key(shm_name);
+    while (!key.empty() && key.front() == '/') {
+        key.erase(key.begin());
+    }
+    return "/" + key;
+}
+
+bool try_acquire_inproc_writer(const std::string& key) {
+    std::lock_guard<std::mutex> lk(writer_registry_mutex());
+    return active_writer_registry().insert(key).second;
+}
+
+void release_inproc_writer(const std::string& key) noexcept {
+    if (key.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(writer_registry_mutex());
+    active_writer_registry().erase(key);
 }
 
 #ifdef __unix__
@@ -145,6 +180,8 @@ ShmMapping::ShmMapping(ShmMapping&& other) noexcept
       size_(std::exchange(other.size_, 0U)),
       fd_(std::exchange(other.fd_, -1)),
       last_errno_(std::exchange(other.last_errno_, 0)),
+      owns_writer_lock_(std::exchange(other.owns_writer_lock_, false)),
+      writer_lock_key_(std::move(other.writer_lock_key_)),
       name_(std::move(other.name_)) {}
 
 ShmMapping& ShmMapping::operator=(ShmMapping&& other) noexcept {
@@ -154,6 +191,8 @@ ShmMapping& ShmMapping::operator=(ShmMapping&& other) noexcept {
         size_ = std::exchange(other.size_, 0U);
         fd_ = std::exchange(other.fd_, -1);
         last_errno_ = std::exchange(other.last_errno_, 0);
+        owns_writer_lock_ = std::exchange(other.owns_writer_lock_, false);
+        writer_lock_key_ = std::move(other.writer_lock_key_);
         name_ = std::move(other.name_);
     }
     return *this;
@@ -161,13 +200,24 @@ ShmMapping& ShmMapping::operator=(ShmMapping&& other) noexcept {
 
 bool ShmMapping::open_create_rw(std::string_view shm_name,
                                 std::size_t byte_size,
-                                bool zero_and_prefault) {
+                                bool zero_and_prefault,
+                                bool exclusive_writer) {
     close(false);
 #ifdef __unix__
     if (shm_name.empty() || byte_size == 0U) {
         last_errno_ = EINVAL;
         return false;
     }
+
+    std::string reg_key;
+    if (exclusive_writer) {
+        reg_key = canonical_writer_key(shm_name);
+        if (!try_acquire_inproc_writer(reg_key)) {
+            last_errno_ = EBUSY;
+            return false;
+        }
+    }
+
     name_ = std::string(shm_name);
 
     int fd = -1;
@@ -177,14 +227,36 @@ bool ShmMapping::open_create_rw(std::string_view shm_name,
     }
     if (fd < 0) {
         last_errno_ = errno;
+        if (exclusive_writer) {
+            release_inproc_writer(reg_key);
+        }
         name_.clear();
         return false;
     }
+
+    // Acquire exclusive cross-process flock BEFORE ftruncate / mmap / memset so a
+    // colliding writer can NEVER truncate or wipe live SHM owned by another process.
+    if (exclusive_writer) {
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            last_errno_ = errno;
+            ::close(fd);
+            release_inproc_writer(reg_key);
+            name_.clear();
+            return false;
+        }
+    }
+
     (void)::fchmod(fd, 0660);
 
     if (::ftruncate(fd, static_cast<off_t>(byte_size)) != 0) {
         last_errno_ = errno;
+        if (exclusive_writer) {
+            (void)::flock(fd, LOCK_UN);
+        }
         ::close(fd);
+        if (exclusive_writer) {
+            release_inproc_writer(reg_key);
+        }
         name_.clear();
         return false;
     }
@@ -192,7 +264,13 @@ bool ShmMapping::open_create_rw(std::string_view shm_name,
     void* mapped = ::mmap(nullptr, byte_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (mapped == MAP_FAILED) {
         last_errno_ = errno;
+        if (exclusive_writer) {
+            (void)::flock(fd, LOCK_UN);
+        }
         ::close(fd);
+        if (exclusive_writer) {
+            release_inproc_writer(reg_key);
+        }
         name_.clear();
         return false;
     }
@@ -204,12 +282,15 @@ bool ShmMapping::open_create_rw(std::string_view shm_name,
     ptr_ = mapped;
     size_ = byte_size;
     fd_ = fd;
+    owns_writer_lock_ = exclusive_writer;
+    writer_lock_key_ = std::move(reg_key);
     last_errno_ = 0;
     return true;
 #else
     (void)shm_name;
     (void)byte_size;
     (void)zero_and_prefault;
+    (void)exclusive_writer;
     last_errno_ = ENOTSUP;
     return false;
 #endif
@@ -266,15 +347,23 @@ void ShmMapping::close(bool unlink_on_close) noexcept {
     if (ptr_ != nullptr && size_ > 0U) {
         ::munmap(ptr_, size_);
     }
-    if (fd_ >= 0) {
-        ::close(fd_);
-    }
     if (unlink_on_close && !name_.empty()) {
         ::shm_unlink(name_.c_str());
+    }
+    if (fd_ >= 0) {
+        if (owns_writer_lock_) {
+            (void)::flock(fd_, LOCK_UN);
+        }
+        ::close(fd_);
     }
 #else
     (void)unlink_on_close;
 #endif
+    if (owns_writer_lock_) {
+        release_inproc_writer(writer_lock_key_);
+        owns_writer_lock_ = false;
+        writer_lock_key_.clear();
+    }
     ptr_ = nullptr;
     size_ = 0U;
     fd_ = -1;
@@ -318,6 +407,8 @@ template class ShmTripleWriter<ModuleIdentity>;
 template class ShmTripleReader<ModuleIdentity>;
 template class ShmTripleWriter<MavlinkHeartbeat>;
 template class ShmTripleReader<MavlinkHeartbeat>;
+template class ShmTripleWriter<BatteryStatus>;
+template class ShmTripleReader<BatteryStatus>;
 
 template class ShmRingWriter<FlightCommand>;
 template class ShmRingReader<FlightCommand>;

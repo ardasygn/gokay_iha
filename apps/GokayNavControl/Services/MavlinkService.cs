@@ -549,6 +549,12 @@ namespace GokayNavControl.Services
                 if (root.TryGetProperty("mission_phase", out var phaseEl) && phaseEl.ValueKind == JsonValueKind.String)
                     Telemetry.MissionPhase = phaseEl.GetString() ?? Telemetry.MissionPhase;
 
+                if (root.TryGetProperty("control_authority", out var ctrlEl) && ctrlEl.ValueKind == JsonValueKind.String)
+                    Telemetry.ControlAuthority = ctrlEl.GetString() ?? Telemetry.ControlAuthority;
+
+                if (root.TryGetProperty("override_resume_ms", out var resEl) && resEl.TryGetInt32(out int resMs))
+                    Telemetry.OverrideResumeMs = resMs;
+
                 if (root.TryGetProperty("yaw", out var y) && y.TryGetDouble(out double yawVal) && double.IsFinite(yawVal) && Math.Abs(yawVal - 655.35) > 0.1 && Math.Abs(yawVal - 65535) > 0.1)
                 {
                     Telemetry.YawDeg = Math.Round(NormalizeAngle360(yawVal), 1);
@@ -625,6 +631,16 @@ namespace GokayNavControl.Services
                     }
                     break;
                 }
+            }
+
+            var ctrlMatch = Regex.Match(upper, @"\bCTRL\s*[:=]\s*(AUTO_NAV|EXT_YKI|MANUAL|COLLISION|FAILSAFE)\b");
+            if (ctrlMatch.Success)
+            {
+                Telemetry.ControlAuthority = ctrlMatch.Groups[1].Value;
+                var resMatch = Regex.Match(upper, @"\bRESUME_MS\s*[:=]\s*(\d+)\b");
+                Telemetry.OverrideResumeMs = (resMatch.Success && int.TryParse(resMatch.Groups[1].Value, out int rms))
+                    ? Math.Max(0, rms)
+                    : 0;
             }
         }
 

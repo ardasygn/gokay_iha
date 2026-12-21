@@ -118,6 +118,7 @@ set(GOKAY_ZMQ_FOUND FALSE)
 set(GOKAY_SQLITE3_FOUND FALSE)
 set(GOKAY_OPENCV_ARUCO_FOUND FALSE)
 set(GOKAY_GSTREAMER_FOUND FALSE)
+set(GOKAY_GSTREAMER_APP_FOUND FALSE)
 set(GOKAY_NCNN_FOUND FALSE)
 if(NOT CMAKE_CROSSCOMPILING OR GOKAY_RPI_SYSROOT)
     find_package(PkgConfig QUIET)
@@ -147,6 +148,10 @@ if(NOT CMAKE_CROSSCOMPILING OR GOKAY_RPI_SYSROOT)
         pkg_check_modules(GSTREAMER QUIET IMPORTED_TARGET gstreamer-1.0)
         if(GSTREAMER_FOUND)
             set(GOKAY_GSTREAMER_FOUND TRUE)
+            pkg_check_modules(GSTREAMER_APP QUIET IMPORTED_TARGET gstreamer-app-1.0)
+            if(GSTREAMER_APP_FOUND)
+                set(GOKAY_GSTREAMER_APP_FOUND TRUE)
+            endif()
         endif()
     endif()
     if(NOT GOKAY_ZMQ_FOUND)
@@ -193,6 +198,7 @@ add_library(gokay_cpp_core STATIC
     cpp/src/control/flight_core.cpp
     cpp/src/algorithms/autonomous_nav.cpp
     cpp/src/algorithms/collision_avoidance.cpp
+    cpp/src/algorithms/entrapment_detector.cpp
     cpp/src/algorithms/precision_landing.cpp
     cpp/src/algorithms/pilot_override.cpp
     cpp/src/vision/camera_capture.cpp
@@ -269,12 +275,61 @@ else()
     target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_GSTREAMER=0)
 endif()
 
+if(GOKAY_GSTREAMER_APP_FOUND)
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_GSTREAMER_APP=1)
+    target_include_directories(gokay_cpp_core SYSTEM PRIVATE ${GSTREAMER_APP_INCLUDE_DIRS})
+    target_link_libraries(gokay_cpp_core PRIVATE PkgConfig::GSTREAMER_APP)
+else()
+    target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_GSTREAMER_APP=0)
+endif()
+
 if(GOKAY_NCNN_FOUND)
     target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_NCNN=1)
     target_include_directories(gokay_cpp_core SYSTEM PRIVATE "${GOKAY_NCNN_INCLUDE_DIR}")
     target_link_libraries(gokay_cpp_core PRIVATE "${GOKAY_NCNN_LIBRARY}")
 else()
     target_compile_definitions(gokay_cpp_core PUBLIC GOKAY_HAS_NCNN=0)
+endif()
+
+# Honest CMake feature matrix summary
+message(STATUS "GOKAY Feature Matrix:")
+message(STATUS "  GOKAY_BUILD_RPI_HW      = ${GOKAY_BUILD_RPI_HW}")
+message(STATUS "  GOKAY_HAS_ZMQ           = ${GOKAY_ZMQ_FOUND}")
+message(STATUS "  GOKAY_HAS_SQLITE3       = ${GOKAY_SQLITE3_FOUND}")
+message(STATUS "  GOKAY_HAS_OPENCV_ARUCO  = ${GOKAY_OPENCV_ARUCO_FOUND}")
+message(STATUS "  GOKAY_HAS_GSTREAMER     = ${GOKAY_GSTREAMER_FOUND}")
+message(STATUS "  GOKAY_HAS_GSTREAMER_APP = ${GOKAY_GSTREAMER_APP_FOUND}")
+message(STATUS "  GOKAY_HAS_NCNN          = ${GOKAY_NCNN_FOUND}")
+message(STATUS "  GOKAY_HAS_THERMAL       = ${GOKAY_HAS_THERMAL}")
+
+if(GOKAY_BUILD_RPI_HW)
+    set(_gokay_missing_rpi_deps "")
+    if(NOT GOKAY_ZMQ_FOUND)
+        list(APPEND _gokay_missing_rpi_deps "GOKAY_HAS_ZMQ=0")
+    endif()
+    if(NOT GOKAY_SQLITE3_FOUND)
+        list(APPEND _gokay_missing_rpi_deps "GOKAY_HAS_SQLITE3=0")
+    endif()
+    if(NOT GOKAY_OPENCV_ARUCO_FOUND)
+        list(APPEND _gokay_missing_rpi_deps "GOKAY_HAS_OPENCV_ARUCO=0")
+    endif()
+    if(NOT GOKAY_GSTREAMER_FOUND)
+        list(APPEND _gokay_missing_rpi_deps "GOKAY_HAS_GSTREAMER=0")
+    endif()
+    if(NOT GOKAY_GSTREAMER_APP_FOUND)
+        list(APPEND _gokay_missing_rpi_deps "GOKAY_HAS_GSTREAMER_APP=0")
+    endif()
+    if(NOT GOKAY_NCNN_FOUND)
+        list(APPEND _gokay_missing_rpi_deps "GOKAY_HAS_NCNN=0")
+    endif()
+    if(_gokay_missing_rpi_deps)
+        string(JOIN ", " _gokay_missing_str ${_gokay_missing_rpi_deps})
+        message(WARNING
+            "GOKAY_BUILD_RPI_HW=ON but target libraries are disabled (${_gokay_missing_str}). "
+            "Provide GOKAY_RPI_SYSROOT (or install target dev libs on RPi4) for full hardware runtime support; "
+            "this build is suitable for cross-compile ELF/ABI verification only."
+        )
+    endif()
 endif()
 
 set_target_properties(gokay_cpp_core PROPERTIES
@@ -312,6 +367,54 @@ set_target_properties(gokay_launcher PROPERTIES
 target_link_libraries(gokay_launcher PRIVATE gokay_cpp_core)
 gokay_apply_strict_warnings(gokay_launcher)
 gokay_apply_sanitizers(gokay_launcher)
+
+# ==============================================================================
+# 4b. Standalone Production Runtime Executables (1-to-1 with systemd & launcher)
+# ==============================================================================
+function(gokay_add_runtime_exe target_name source_file)
+    add_executable(${target_name} "${source_file}")
+    set_target_properties(${target_name} PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(${target_name}
+        PRIVATE
+            gokay_cpp_core
+            gokay_c_abi
+    )
+    gokay_apply_strict_warnings(${target_name})
+    gokay_apply_sanitizers(${target_name})
+endfunction()
+
+gokay_add_runtime_exe(gokay_pixhawk_mavlink cpp/src/runtime/gokay_pixhawk_mavlink_main.cpp)
+gokay_add_runtime_exe(gokay_flight_core cpp/src/runtime/gokay_flight_core_main.cpp)
+gokay_add_runtime_exe(gokay_vision_proc cpp/src/runtime/gokay_vision_proc_main.cpp)
+gokay_add_runtime_exe(gokay_camd cpp/src/runtime/gokay_camd_main.cpp)
+gokay_add_runtime_exe(gokay_core0_services cpp/src/runtime/gokay_core0_services_main.cpp)
+
+if(GOKAY_GSTREAMER_FOUND)
+    target_include_directories(gokay_camd SYSTEM PRIVATE ${GSTREAMER_INCLUDE_DIRS})
+    target_link_libraries(gokay_camd PRIVATE PkgConfig::GSTREAMER)
+    target_include_directories(gokay_vision_proc SYSTEM PRIVATE ${GSTREAMER_INCLUDE_DIRS})
+    target_link_libraries(gokay_vision_proc PRIVATE PkgConfig::GSTREAMER)
+endif()
+if(GOKAY_GSTREAMER_APP_FOUND)
+    target_include_directories(gokay_vision_proc SYSTEM PRIVATE ${GSTREAMER_APP_INCLUDE_DIRS})
+    target_link_libraries(gokay_vision_proc PRIVATE PkgConfig::GSTREAMER_APP)
+endif()
+
+install(TARGETS
+    gokay_safetyd
+    gokay_preinit
+    gokay_launcher
+    gokay_pixhawk_mavlink
+    gokay_flight_core
+    gokay_vision_proc
+    gokay_camd
+    gokay_core0_services
+    RUNTIME DESTINATION bin
+)
 
 add_executable(gokay_gazebo_sitl
     cpp/src/runtime/gokay_gazebo_sitl.cpp
