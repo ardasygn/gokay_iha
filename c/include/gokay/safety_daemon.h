@@ -7,6 +7,7 @@
  * Normative references: docs/SAFETY_C_DAEMON_DESIGN.md, docs/IPC_CONTRACT.md
  */
 
+#include "gokay/mavlink_v2_wire.h"
 #include "gokay/shm_abi.h"
 
 #include <stddef.h>
@@ -21,6 +22,7 @@ extern "C" {
 #define GOKAY_SAFETYD_RECOVERY_TICKS          10U          /* 10 x 5ms = 50 ms */
 #define GOKAY_SAFETYD_OVERRIDE_RING_CAP       8U
 #define GOKAY_SAFETYD_STACK_PREFAULT_BYTES    65536U
+#define GOKAY_SAFETYD_DEFAULT_MAX_TAKEOVER_TX 5U
 
 /* Fault flags (bitmask) */
 #define GOKAY_FAULT_NONE                      0U
@@ -80,9 +82,11 @@ typedef struct {
     uint64_t startup_grace_ns;
     uint32_t recovery_valid_ticks_req;
     uint32_t loop_hz;
+    uint32_t takeover_max_tx_attempts;
     uint8_t  target_sysid;
     uint8_t  target_compid;
     uint8_t  enable_uart_takeover;
+    uint8_t  uart_release_after_takeover;
     uint8_t  enable_hw_watchdog;
     uint8_t  allow_sitl_no_hw_watchdog; /* 0=fail-closed if HW WDT open fails, 1=SITL/test opt-out */
     const gokay_gpio_ops_t* gpio_ops;   /* NULL = software-only (gpio_hw_attached=0) */
@@ -134,6 +138,9 @@ typedef struct {
     uint32_t uart_tx_cooldown_ticks;
     uint32_t uart_frames_sent;
     uint32_t sigkill_count;
+    uint32_t sigkill_target_pid;
+    uint32_t takeover_tx_attempts;
+    uint32_t takeover_last_autopilot_mode;
 
     uint8_t  seen_state_ever;
     uint8_t  seen_hb_ever;
@@ -150,6 +157,10 @@ typedef struct {
     uint8_t  armed_latched_mode;
     uint8_t  sigkill_sent;
     uint8_t  uart_takeover_done;
+    uint8_t  takeover_loiter_confirmed;
+    uint8_t  takeover_pilot_override;
+    uint8_t  takeover_complete;
+    uint8_t  takeover_seen_autopilot_hb;
     uint8_t  mav_tx_seq;
     uint8_t  last_override_pushed;
 
@@ -157,6 +168,7 @@ typedef struct {
     gokay_rt_hardening_status_t   rt_status;
     gokay_safety_state_t          last_state;
     gokay_mavlink_hb_t            last_hb;
+    gokay_mavlink_parser_t        uart_rx_parser;
 } gokay_safetyd_ctx_t;
 
 void gokay_safetyd_default_config(gokay_safetyd_config_t* cfg);

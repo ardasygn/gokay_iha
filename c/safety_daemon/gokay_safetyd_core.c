@@ -145,7 +145,7 @@ static void close_shm_mapping(int* fd, void** ptr, size_t byte_len,
 
 static int write_all_nonblocking(int fd, const uint8_t* data, size_t len) {
     size_t written = 0U;
-    for (uint32_t attempt = 0U; attempt < 32U && written < len; ++attempt) {
+    for (uint32_t attempt = 0U; attempt < 8U && written < len; ++attempt) {
         ssize_t n = write(fd, data + written, len - written);
         if (n > 0) {
             written += (size_t)n;
@@ -154,7 +154,7 @@ static int write_all_nonblocking(int fd, const uint8_t* data, size_t len) {
         } else if (n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             struct timespec ts;
             ts.tv_sec = 0;
-            ts.tv_nsec = 200000L; /* 200 us bounded wait */
+            ts.tv_nsec = 200000L; /* 200 us bounded wait (max 8 x 200 us = 1.6 ms) */
             nanosleep(&ts, NULL);
         } else {
             return -1;
@@ -259,6 +259,78 @@ static int acquire_and_configure_uart(const char* dev_path) {
     return fd;
 }
 
+static void release_uart(gokay_safetyd_ctx_t* ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+    if (ctx->uart_fd >= 0) {
+#ifdef TIOCNXCL
+        (void)ioctl(ctx->uart_fd, TIOCNXCL);
+#endif
+        (void)flock(ctx->uart_fd, LOCK_UN);
+        close(ctx->uart_fd);
+        ctx->uart_fd = -1;
+    }
+    ctx->uart_owner_state = GOKAY_UART_OWNER_MAVLINK;
+}
+
+static void reset_takeover_state(gokay_safetyd_ctx_t* ctx) {
+    if (ctx == NULL) {
+        return;
+    }
+    ctx->sigkill_sent = 0U;
+    ctx->sigkill_target_pid = 0U;
+    ctx->uart_takeover_done = 0U;
+    ctx->uart_tx_cooldown_ticks = 0U;
+    ctx->takeover_tx_attempts = 0U;
+    ctx->takeover_loiter_confirmed = 0U;
+    ctx->takeover_pilot_override = 0U;
+    ctx->takeover_complete = 0U;
+    ctx->takeover_seen_autopilot_hb = 0U;
+    ctx->takeover_last_autopilot_mode = 0U;
+    gokay_mavlink_parser_init(&ctx->uart_rx_parser);
+}
+
+static void poll_uart_autopilot_heartbeat(gokay_safetyd_ctx_t* ctx) {
+    if (ctx == NULL || ctx->uart_fd < 0) {
+        return;
+    }
+    uint8_t rx_buf[256];
+    const ssize_t n = read(ctx->uart_fd, rx_buf, sizeof(rx_buf));
+    if (n <= 0) {
+        return;
+    }
+    for (ssize_t i = 0; i < n; ++i) {
+        gokay_mavlink_msg_t msg;
+        if (gokay_mavlink_parse_byte(&ctx->uart_rx_parser, rx_buf[i], &msg) == 0) {
+            continue;
+        }
+        if (msg.sysid != ctx->cfg.target_sysid ||
+            msg.compid != ctx->cfg.target_compid) {
+            continue;
+        }
+        gokay_mav_heartbeat_t hb;
+        if (gokay_mavlink_decode_heartbeat(&msg, &hb) == 0) {
+            continue;
+        }
+        if (hb.autopilot == GOKAY_MAV_AUTOPILOT_INVALID ||
+            hb.type == GOKAY_MAV_TYPE_GCS) {
+            continue;
+        }
+        if (hb.custom_mode == GOKAY_COPTER_MODE_LOITER) {
+            ctx->takeover_loiter_confirmed = 1U;
+            ctx->takeover_complete = 1U;
+        } else if (ctx->takeover_loiter_confirmed != 0U ||
+                   (ctx->takeover_seen_autopilot_hb != 0U &&
+                    hb.custom_mode != ctx->takeover_last_autopilot_mode)) {
+            ctx->takeover_pilot_override = 1U;
+            ctx->takeover_complete = 1U;
+        }
+        ctx->takeover_seen_autopilot_hb = 1U;
+        ctx->takeover_last_autopilot_mode = hb.custom_mode;
+    }
+}
+
 static void push_emergency_override(gokay_safetyd_ctx_t* ctx,
                                     uint64_t now_ns,
                                     uint32_t reason_code) {
@@ -338,9 +410,11 @@ void gokay_safetyd_default_config(gokay_safetyd_config_t* cfg) {
     cfg->startup_grace_ns = GOKAY_SAFETYD_TIMEOUT_NS;
     cfg->recovery_valid_ticks_req = GOKAY_SAFETYD_RECOVERY_TICKS;
     cfg->loop_hz = GOKAY_SAFETYD_DEFAULT_HZ;
+    cfg->takeover_max_tx_attempts = GOKAY_SAFETYD_DEFAULT_MAX_TAKEOVER_TX;
     cfg->target_sysid = 1U;
     cfg->target_compid = 1U;
     cfg->enable_uart_takeover = 1U;
+    cfg->uart_release_after_takeover = 1U;
     cfg->enable_hw_watchdog = 1U;
     cfg->allow_sitl_no_hw_watchdog = 0U;
     cfg->gpio_ops = NULL;
@@ -484,6 +558,9 @@ int gokay_safetyd_init(gokay_safetyd_ctx_t* ctx, const gokay_safetyd_config_t* c
     if (ctx->cfg.mavlink_timeout_ns == 0ULL) {
         ctx->cfg.mavlink_timeout_ns = GOKAY_SAFETYD_TIMEOUT_NS;
     }
+    if (ctx->cfg.takeover_max_tx_attempts == 0U) {
+        ctx->cfg.takeover_max_tx_attempts = GOKAY_SAFETYD_DEFAULT_MAX_TAKEOVER_TX;
+    }
 
     ctx->fd_state = -1;
     ctx->fd_hb = -1;
@@ -503,6 +580,7 @@ int gokay_safetyd_init(gokay_safetyd_ctx_t* ctx, const gokay_safetyd_config_t* c
     ctx->relay_hw_actual_state = 0U;
     ctx->hw_watchdog_active = 0U;
     ctx->uart_owner_state = GOKAY_UART_OWNER_MAVLINK;
+    gokay_mavlink_parser_init(&ctx->uart_rx_parser);
 
     /* Attach optional physical GPIO safety output backend (zero malloc) */
     if (ctx->cfg.gpio_ops != NULL && ctx->cfg.gpio_ops->set_relay != NULL) {
@@ -648,12 +726,27 @@ static void process_mavlink_hb_channel(gokay_safetyd_ctx_t* ctx,
                 *out_hb_fault = 1;
                 return;
             }
-            if (!ctx->seen_hb_ever || cand.seq > ctx->last_hb_seq) {
+            const uint32_t cand_pid =
+                (cand.mavlink_pid > 1U) ? cand.mavlink_pid : hdr->writer_pid;
+            int new_bridge_pid = 0;
+            if (cand_pid > 1U &&
+                ctx->known_mavlink_pid != 0U &&
+                cand_pid != ctx->known_mavlink_pid &&
+                is_pid_dead(cand_pid) == 0) {
+                ctx->known_mavlink_pid = cand_pid;
+                ctx->last_hb_seq = 0U;
+                reset_takeover_state(ctx);
+                if (ctx->uart_fd >= 0) {
+                    release_uart(ctx);
+                }
+                new_bridge_pid = 1;
+            }
+            if (!ctx->seen_hb_ever || new_bridge_pid != 0 || cand.seq > ctx->last_hb_seq) {
                 ctx->last_hb = cand;
                 ctx->last_hb_seq = cand.seq;
                 ctx->seen_hb_ever = 1U;
-                if (cand.mavlink_pid > 1U) {
-                    ctx->known_mavlink_pid = cand.mavlink_pid;
+                if (cand_pid > 1U && ctx->known_mavlink_pid == 0U) {
+                    ctx->known_mavlink_pid = cand_pid;
                 }
                 const uint64_t age_ns =
                     (now_ns > cand.timestamp_ns) ? (now_ns - cand.timestamp_ns) : 0ULL;
@@ -778,24 +871,40 @@ static void handle_uart_case_b_takeover(gokay_safetyd_ctx_t* ctx, int hb_pid_dea
     /* 2. Terminate frozen mavlink process and confirm ESRCH before opening UART */
     int process_confirmed_gone = (ctx->known_mavlink_pid <= 1U) ? 1 : hb_pid_dead;
     if (ctx->known_mavlink_pid > 1U && process_confirmed_gone == 0) {
-        if (ctx->sigkill_sent == 0U) {
+        if (ctx->sigkill_sent == 0U || ctx->sigkill_target_pid != ctx->known_mavlink_pid) {
             (void)kill((pid_t)ctx->known_mavlink_pid, SIGKILL);
             ctx->sigkill_sent = 1U;
+            ctx->sigkill_target_pid = ctx->known_mavlink_pid;
             ctx->sigkill_count++;
-        }
-        for (uint32_t i = 0U; i < 100U; ++i) {
+            for (uint32_t i = 0U; i < 5U; ++i) {
+                if (is_pid_dead(ctx->known_mavlink_pid) != 0) {
+                    process_confirmed_gone = 1;
+                    break;
+                }
+                struct timespec ts;
+                ts.tv_sec = 0;
+                ts.tv_nsec = 100000L; /* 100 us (max 5 x 100 us = 0.5 ms) */
+                nanosleep(&ts, NULL);
+            }
+        } else {
+            /* Subsequent ticks: single non-blocking poll, zero sleep */
             if (is_pid_dead(ctx->known_mavlink_pid) != 0) {
                 process_confirmed_gone = 1;
-                break;
             }
-            struct timespec ts;
-            ts.tv_sec = 0;
-            ts.tv_nsec = 100000L; /* 100 us */
-            nanosleep(&ts, NULL);
         }
     }
 
     if (process_confirmed_gone == 0 || ctx->cfg.uart_device[0] == '\0') {
+        return;
+    }
+
+    if (ctx->takeover_complete != 0U) {
+        if (ctx->uart_fd >= 0) {
+            poll_uart_autopilot_heartbeat(ctx);
+            if (ctx->cfg.uart_release_after_takeover != 0U) {
+                release_uart(ctx);
+            }
+        }
         return;
     }
 
@@ -807,7 +916,11 @@ static void handle_uart_case_b_takeover(gokay_safetyd_ctx_t* ctx, int hb_pid_dea
     }
 
     ctx->uart_owner_state = GOKAY_UART_OWNER_SAFETYD;
-    if (ctx->uart_takeover_done == 0U || ctx->uart_tx_cooldown_ticks == 0U) {
+    poll_uart_autopilot_heartbeat(ctx);
+
+    if (ctx->takeover_complete == 0U &&
+        ctx->takeover_tx_attempts < ctx->cfg.takeover_max_tx_attempts &&
+        (ctx->uart_takeover_done == 0U || ctx->uart_tx_cooldown_ticks == 0U)) {
         uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
         const size_t flen = gokay_mavlink_encode_loiter_unlim(
             frame,
@@ -817,11 +930,22 @@ static void handle_uart_case_b_takeover(gokay_safetyd_ctx_t* ctx, int hb_pid_dea
             ctx->mav_tx_seq++,
             ctx->cfg.target_sysid,
             ctx->cfg.target_compid);
-        if (flen > 0U && write_all_nonblocking(ctx->uart_fd, frame, flen) == 0) {
-            ctx->uart_frames_sent++;
-            ctx->uart_takeover_done = 1U;
+        if (flen > 0U) {
+            ctx->takeover_tx_attempts++;
             ctx->uart_tx_cooldown_ticks = 40U; /* 200 ms re-transmit interval */
+            if (write_all_nonblocking(ctx->uart_fd, frame, flen) == 0) {
+                ctx->uart_frames_sent++;
+                ctx->uart_takeover_done = 1U;
+            }
         }
+    } else if (ctx->takeover_complete == 0U &&
+               ctx->takeover_tx_attempts >= ctx->cfg.takeover_max_tx_attempts &&
+               ctx->uart_tx_cooldown_ticks == 0U) {
+        ctx->takeover_complete = 1U;
+    }
+
+    if (ctx->takeover_complete != 0U && ctx->cfg.uart_release_after_takeover != 0U) {
+        release_uart(ctx);
     }
 }
 
@@ -1008,14 +1132,7 @@ void gokay_safetyd_shutdown(gokay_safetyd_ctx_t* ctx, int unlink_owned_shm) {
         ctx->hw_watchdog_active = 0U;
     }
 
-    if (ctx->uart_fd >= 0) {
-#ifdef TIOCNXCL
-        (void)ioctl(ctx->uart_fd, TIOCNXCL);
-#endif
-        (void)flock(ctx->uart_fd, LOCK_UN);
-        close(ctx->uart_fd);
-        ctx->uart_fd = -1;
-    }
+    release_uart(ctx);
 
     close_shm_mapping(&ctx->fd_state, &ctx->map_state, ctx->size_state, NULL);
     close_shm_mapping(&ctx->fd_hb, &ctx->map_hb, ctx->size_hb, NULL);

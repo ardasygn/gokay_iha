@@ -65,6 +65,7 @@ gokay::BridgeShmConfig make_shm_config(const std::string& prefix) {
         cfg.shm_sensor_motors = p + "sns_motors";
         cfg.shm_sensor_lidar = p + "sns_lidar";
         cfg.shm_battery_status = p + "sns_battery";
+        cfg.shm_safety_status = p + "safety_status";
     }
     return cfg;
 }
@@ -185,6 +186,8 @@ int main(int argc, char** argv) {
     gokay::MavlinkBridgeConfig cfg{};
     gokay::PixhawkMavlinkBridge bridge(cfg);
 
+    const auto shm_cfg = make_shm_config(args.shm_prefix);
+
     bool transport_ok = false;
     if (args.use_udp) {
         transport_ok = bridge.open_udp(
@@ -198,7 +201,40 @@ int main(int argc, char** argv) {
         std::cout << "gokay_pixhawk_mavlink: opened UDP transport on " << args.udp_bind_ip << ":"
                   << bridge.local_udp_port() << "\n";
     } else {
-        transport_ok = bridge.open_serial(args.device, args.baudrate);
+        constexpr int kMaxGuardWaitSteps = 50;  // 50 x 50 ms = 2.5 s
+        constexpr uint64_t kGuardPollSleepUs = 50'000ULL;
+        bool waited_for_safetyd = false;
+        bool held_by_safetyd = false;
+        for (int attempt = 0; attempt <= kMaxGuardWaitSteps; ++attempt) {
+            if (g_stop_requested.load(std::memory_order_acquire)) {
+                std::cerr << "gokay_pixhawk_mavlink: stop requested while waiting for safetyd UART release\n";
+                return 1;
+            }
+            if (!gokay::PixhawkMavlinkBridge::is_safetyd_holding_uart(
+                    shm_cfg.shm_safety_status, gokay::monotonic_now_ns())) {
+                held_by_safetyd = false;
+                break;
+            }
+            held_by_safetyd = true;
+            if (!waited_for_safetyd) {
+                std::cout << "gokay_pixhawk_mavlink: waiting for gokay_safetyd to release UART (SHM "
+                          << shm_cfg.shm_safety_status << ")\n"
+                          << std::flush;
+                waited_for_safetyd = true;
+            }
+            if (attempt < kMaxGuardWaitSteps) {
+#ifdef __unix__
+                ::usleep(static_cast<useconds_t>(kGuardPollSleepUs));
+#endif
+            }
+        }
+        if (held_by_safetyd) {
+            std::cerr << "gokay_pixhawk_mavlink: UART '" << args.device
+                      << "' is still held by gokay_safetyd after 2.5 s; refusing to open (EBUSY)\n";
+            return 1;
+        }
+        transport_ok = bridge.open_serial_guarded(
+            args.device, args.baudrate, shm_cfg.shm_safety_status, gokay::monotonic_now_ns());
         if (!transport_ok) {
             std::cerr << "gokay_pixhawk_mavlink: failed to open serial device '" << args.device
                       << "' @ " << args.baudrate << " baud, errno=" << bridge.last_errno() << " ("
@@ -210,7 +246,6 @@ int main(int argc, char** argv) {
                   << ")\n";
     }
 
-    const auto shm_cfg = make_shm_config(args.shm_prefix);
     if (!bridge.open_shm(shm_cfg, args.create_sensor_writers, args.create_battery_writer)) {
         std::cerr << "gokay_pixhawk_mavlink: failed to attach POSIX SHM channels\n";
         bridge.close(false);

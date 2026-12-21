@@ -12,7 +12,10 @@ CPUSchedulingPolicy=fifo
 CPUSchedulingPriority=65
 LimitMEMLOCK=infinity
 Restart=on-failure
-RestartSec=300ms
+# Single-writer UART handoff with gokay-safetyd.service (Issue #30): on restart,
+# the bridge checks SHM 0x02 uart_owner_state and flock(LOCK_EX|LOCK_NB) before
+# opening /dev/ttyAMA0 so dual-writer contention is avoided after takeover.
+RestartSec=500ms
 
 [Install]
 WantedBy=gokay.target

@@ -63,6 +63,7 @@ struct BridgeShmConfig {
     std::string shm_sensor_motors{std::string(config::kShmSensorMotors)};
     std::string shm_sensor_lidar{std::string(config::kShmSensorLidar)};
     std::string shm_battery_status{std::string(config::kShmBatteryStatus)};
+    std::string shm_safety_status{std::string(config::kShmSafetyStatus)};
 };
 
 struct MavlinkBridgeConfig {
@@ -103,6 +104,26 @@ public:
 
     /** Opens serial port exclusively via flock(LOCK_EX|LOCK_NB) + ioctl(TIOCEXCL). */
     bool open_serial(std::string_view device_path, int baudrate = 921600);
+
+    /**
+     * Checks 0x02 SHM_SAFETY_STATUS for active safetyd UART ownership (non-destructive peek).
+     * Returns true only when uart_owner_state == GOKAY_UART_OWNER_SAFETYD, daemon_pid > 1 is alive,
+     * and timestamp_ns is within `stale_timeout_ns` of `now_ns`. Absent SHM returns false.
+     */
+    [[nodiscard]] static bool is_safetyd_holding_uart(
+        std::string_view shm_safety_status_name,
+        uint64_t now_ns,
+        uint64_t stale_timeout_ns = 500'000'000ULL);
+
+    /**
+     * Single-writer guarded serial open (Issue #30): refuses with EBUSY if gokay_safetyd is
+     * actively holding the UART per 0x02 SHM_SAFETY_STATUS (even under root/CAP_SYS_ADMIN).
+     */
+    bool open_serial_guarded(std::string_view device_path,
+                             int baudrate,
+                             std::string_view shm_safety_status_name,
+                             uint64_t now_ns,
+                             uint64_t stale_timeout_ns = 500'000'000ULL);
 
     /** Opens non-blocking UDP socket bound to `bind_port` (0 = ephemeral) targeting `peer_ip:peer_port`. */
     bool open_udp(std::string_view bind_ip,

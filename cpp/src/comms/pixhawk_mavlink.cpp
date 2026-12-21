@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -137,6 +138,112 @@ bool PixhawkMavlinkBridge::open_serial(std::string_view device_path, int baudrat
     local_udp_port_ = 0U;
     last_errno_ = 0;
     return true;
+}
+
+bool PixhawkMavlinkBridge::is_safetyd_holding_uart(std::string_view shm_safety_status_name,
+                                                   uint64_t now_ns,
+                                                   uint64_t stale_timeout_ns) {
+    if (shm_safety_status_name.empty()) {
+        return false;
+    }
+    if (now_ns == 0ULL) {
+        now_ns = monotonic_now_ns();
+    }
+
+    ShmMapping mapping;
+    if (!mapping.open_existing_rw(shm_safety_status_name, sizeof(ShmTripleRegion<SafetyStatus>))) {
+        return false;
+    }
+
+    const auto* reg = static_cast<const ShmTripleRegion<SafetyStatus>*>(mapping.data());
+    if (reg == nullptr ||
+        reg->hdr.magic != GOKAY_SHM_MAGIC ||
+        reg->hdr.schema_version != GOKAY_SHM_SCHEMA_VERSION ||
+        reg->hdr.slot_size != sizeof(SafetyStatus) ||
+        reg->hdr.channel_id != static_cast<uint32_t>(ChannelId::SafetyStatus)) {
+        return false;
+    }
+
+    // Non-destructive peek of the latest published triple-buffer slot (avoids mutating ctrl_state,
+    // which would steal the FRESH bit from flight_core and break repeated guard checks).
+    // When FRESH is set, (ctrl_state & IDX_MASK) is guaranteed to hold the newest published slot.
+    // When FRESH is clear (flight_core already swapped the latest slot into its private reader
+    // index), inspect all 3 slots and pick the valid CRC-verified slot with the highest (seq, ts).
+    if (gokay_atomic_load_u64_acquire(&reg->hdr.write_seq) == 0ULL) {
+        return false;
+    }
+
+    SafetyStatus status{};
+    bool valid = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t ctrl1 = gokay_atomic_load_u32_acquire(&reg->hdr.ctrl_state);
+        const uint64_t seq1 = gokay_atomic_load_u64_acquire(&reg->hdr.write_seq);
+        const uint32_t latest_idx = ctrl1 & GOKAY_TRIPLE_IDX_MASK;
+        if (seq1 == 0ULL || latest_idx >= GOKAY_TRIPLE_SLOT_COUNT) {
+            return false;
+        }
+
+        SafetyStatus best{};
+        bool found = false;
+        if ((ctrl1 & GOKAY_TRIPLE_FRESH_MASK) != 0U) {
+            const SafetyStatus candidate = reg->slots[latest_idx];
+            if (verify_slot_crc32(candidate)) {
+                best = candidate;
+                found = true;
+            }
+        } else {
+            for (uint32_t i = 0U; i < GOKAY_TRIPLE_SLOT_COUNT; ++i) {
+                const SafetyStatus candidate = reg->slots[i];
+                if (!verify_slot_crc32(candidate)) {
+                    continue;
+                }
+                if (!found ||
+                    candidate.seq > best.seq ||
+                    (candidate.seq == best.seq && candidate.timestamp_ns > best.timestamp_ns)) {
+                    best = candidate;
+                    found = true;
+                }
+            }
+        }
+
+        const uint64_t seq2 = gokay_atomic_load_u64_acquire(&reg->hdr.write_seq);
+        const uint32_t ctrl2 = gokay_atomic_load_u32_acquire(&reg->hdr.ctrl_state);
+        if (seq1 == seq2 && ctrl1 == ctrl2) {
+            if (found) {
+                status = best;
+                valid = true;
+            }
+            break;
+        }
+    }
+    if (!valid) {
+        return false;
+    }
+
+    if (status.uart_owner_state != GOKAY_UART_OWNER_SAFETYD) {
+        return false;
+    }
+    if (status.daemon_pid <= 1U) {
+        return false;
+    }
+    if (::kill(static_cast<pid_t>(status.daemon_pid), 0) != 0 && errno == ESRCH) {
+        return false;
+    }
+    const uint64_t age_ns =
+        (now_ns >= status.timestamp_ns) ? (now_ns - status.timestamp_ns) : 0ULL;
+    return age_ns <= stale_timeout_ns;
+}
+
+bool PixhawkMavlinkBridge::open_serial_guarded(std::string_view device_path,
+                                               int baudrate,
+                                               std::string_view shm_safety_status_name,
+                                               uint64_t now_ns,
+                                               uint64_t stale_timeout_ns) {
+    if (is_safetyd_holding_uart(shm_safety_status_name, now_ns, stale_timeout_ns)) {
+        last_errno_ = EBUSY;
+        return false;
+    }
+    return open_serial(device_path, baudrate);
 }
 
 bool PixhawkMavlinkBridge::open_udp(std::string_view bind_ip,

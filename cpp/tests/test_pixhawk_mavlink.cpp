@@ -7,11 +7,14 @@
 #include <array>
 #include <cerrno>
 #include <cmath>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -639,6 +642,107 @@ TEST(PixhawkMavlinkTest, EndToEndBatteryShm0x0DToFlightCoreFaultMonitor) {
     unlink_shm_object(fc_shm.shm_safety_status);
     unlink_shm_object(fc_shm.shm_vision_target);
     unlink_shm_object(fc_shm.shm_module_id);
+}
+
+TEST(PixhawkMavlinkTest, SafetydUartOwnershipGuardPreventsDualWriterAndAllowsCleanHandoff) {
+    const std::string status_shm = unique_shm("mav_guard_status");
+    unlink_shm_object(status_shm);
+
+    const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+    ASSERT_GE(pty_master, 0);
+    ASSERT_EQ(::grantpt(pty_master), 0);
+    ASSERT_EQ(::unlockpt(pty_master), 0);
+    char slave_name[128]{};
+    ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+    const uint64_t now_ns = 200'000'000'000ULL;
+
+    // 1. Absent SHM_SAFETY_STATUS is non-fatal and does not block open.
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+
+    ShmTripleWriter<SafetyStatus> status_writer;
+    ASSERT_TRUE(status_writer.open(status_shm, ChannelId::SafetyStatus));
+
+    auto publish_status = [&](uint8_t owner, uint32_t pid, uint64_t ts_ns, uint64_t seq) {
+        SafetyStatus s{};
+        s.seq = seq;
+        s.timestamp_ns = ts_ns;
+        s.daemon_alive_seq = seq;
+        s.daemon_pid = pid;
+        s.uart_owner_state = owner;
+        ASSERT_TRUE(status_writer.publish(s));
+    };
+
+    const uint32_t live_pid = static_cast<uint32_t>(::getpid());
+    ASSERT_GT(live_pid, 1U);
+
+    // 2. Active safetyd holding UART (live PID + fresh timestamp) -> refuse with EBUSY.
+    publish_status(GOKAY_UART_OWNER_SAFETYD, live_pid, now_ns, 1U);
+    EXPECT_TRUE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+    // Calling twice must stay true (non-destructive peek must not consume FRESH bit).
+    EXPECT_TRUE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+
+    // Verify single-reader triple buffer FRESH bit is still intact for flight_core.
+    {
+        ShmTripleReader<SafetyStatus> fc_reader;
+        ASSERT_TRUE(fc_reader.open(status_shm, ChannelId::SafetyStatus));
+        SafetyStatus read_back{};
+        EXPECT_EQ(fc_reader.read(read_back, 500'000'000ULL, now_ns, false), ShmReadStatus::Ok);
+        EXPECT_EQ(read_back.uart_owner_state, GOKAY_UART_OWNER_SAFETYD);
+    }
+
+    PixhawkMavlinkBridge bridge;
+    EXPECT_FALSE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns));
+    EXPECT_EQ(bridge.last_errno(), EBUSY);
+    EXPECT_FALSE(bridge.is_transport_open());
+    EXPECT_FALSE(bridge.uart_lock_held());
+
+    // 3. safetyd switches ownership to GOKAY_UART_OWNER_MAVLINK, but PTY flock is still held.
+    const int held_fd = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    ASSERT_GE(held_fd, 0);
+    ASSERT_EQ(::flock(held_fd, LOCK_EX | LOCK_NB), 0);
+
+    publish_status(GOKAY_UART_OWNER_MAVLINK, live_pid, now_ns + 10'000'000ULL, 2U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns + 10'000'000ULL));
+    EXPECT_FALSE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns + 10'000'000ULL));
+    EXPECT_FALSE(bridge.is_transport_open());
+
+    // Release PTY lock -> guarded open succeeds and acquires exclusive lock cleanly.
+    ASSERT_EQ(::flock(held_fd, LOCK_UN), 0);
+    ASSERT_EQ(::close(held_fd), 0);
+    EXPECT_TRUE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns + 20'000'000ULL));
+    EXPECT_TRUE(bridge.is_transport_open());
+    EXPECT_TRUE(bridge.uart_lock_held());
+    bridge.close(false);
+
+    // 4. Stale timestamp must NOT permanently block open_serial_guarded.
+    publish_status(GOKAY_UART_OWNER_SAFETYD, live_pid, now_ns - 600'000'000ULL, 3U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+    EXPECT_TRUE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns));
+    bridge.close(false);
+
+    // 5. Dead daemon PID must NOT permanently block open_serial_guarded.
+    const pid_t child = ::fork();
+    ASSERT_GE(child, 0);
+    if (child == 0) {
+        ::_exit(0);
+    }
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    const uint32_t dead_pid = static_cast<uint32_t>(child);
+
+    publish_status(GOKAY_UART_OWNER_SAFETYD, dead_pid, now_ns, 4U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+    EXPECT_TRUE(bridge.open_serial_guarded(slave_name, 921600, status_shm, now_ns));
+    bridge.close(false);
+
+    // 6. Invalid daemon_pid (<= 1) must NOT block open_serial_guarded.
+    publish_status(GOKAY_UART_OWNER_SAFETYD, 1U, now_ns, 5U);
+    EXPECT_FALSE(PixhawkMavlinkBridge::is_safetyd_holding_uart(status_shm, now_ns));
+
+    status_writer.close(true);
+    unlink_shm_object(status_shm);
+    ::close(pty_master);
 }
 
 }  // namespace

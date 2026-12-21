@@ -716,4 +716,578 @@ TEST(SafetyDaemonTest, HwWatchdogOpenFailClosedVsSitlOptOutAndRtHardeningErrors)
     gokay_safetyd_shutdown(&ctx_sitl, 1);
 }
 
+static size_t count_loiter_frames_on_fd(int fd, gokay_mavlink_parser_t& parser) {
+    size_t count = 0U;
+    uint8_t buf[512];
+    for (int poll_i = 0; poll_i < 16; ++poll_i) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        for (ssize_t k = 0; k < n; ++k) {
+            gokay_mavlink_msg_t msg{};
+            if (gokay_mavlink_parse_byte(&parser, buf[k], &msg) != 0) {
+                if (msg.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG && msg.payload_len >= 30U) {
+                    const uint16_t cmd = static_cast<uint16_t>(msg.payload[28]) |
+                                         (static_cast<uint16_t>(msg.payload[29]) << 8U);
+                    if (cmd == GOKAY_MAV_CMD_NAV_LOITER_UNLIM) {
+                        ++count;
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+
+static void send_autopilot_hb(int pty_master,
+                              uint8_t sysid,
+                              uint8_t compid,
+                              uint8_t seq,
+                              uint8_t type,
+                              uint8_t autopilot,
+                              uint32_t custom_mode) {
+    uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
+    const size_t n = gokay_mavlink_encode_heartbeat(
+        frame,
+        sizeof(frame),
+        sysid,
+        compid,
+        seq,
+        type,
+        autopilot,
+        GOKAY_MAV_MODE_FLAG_CUSTOM | GOKAY_MAV_MODE_FLAG_ARMED,
+        custom_mode,
+        GOKAY_MAV_STATE_ACTIVE);
+    ASSERT_GT(n, 0U);
+    ASSERT_EQ(::write(pty_master, frame, n), static_cast<ssize_t>(n));
+}
+
+static pid_t spawn_mock_bridge(const char* slave_name,
+                               const char* shm_hb_name,
+                               int hold_seq_one_iters) {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        const int uart_fd = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        if (uart_fd < 0 || ::flock(uart_fd, LOCK_EX | LOCK_NB) != 0) {
+            _exit(2);
+        }
+        ShmTripleWriter<MavlinkHeartbeat> child_hb;
+        if (!child_hb.open(shm_hb_name, ChannelId::MavlinkHeartbeat)) {
+            _exit(3);
+        }
+        uint64_t seq = 1U;
+        for (int iter = 0; iter < 500; ++iter) {
+            const uint64_t t = monotonic_now_ns();
+            const uint64_t pub_seq = (iter < hold_seq_one_iters) ? 1U : seq++;
+            (void)child_hb.publish(make_hb(pub_seq, t, static_cast<uint32_t>(::getpid())));
+            ::usleep(10000); /* 10 ms */
+        }
+        _exit(0);
+    }
+    return pid;
+}
+
+TEST(SafetyDaemonTest, Issue29ConsecutiveSigstopTakeoversAndTickBudget) {
+    const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+    ASSERT_GE(pty_master, 0);
+    ASSERT_EQ(::grantpt(pty_master), 0);
+    ASSERT_EQ(::unlockpt(pty_master), 0);
+    char slave_name[128]{};
+    ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+    const std::string tag = unique_name("sd_i29");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag, "", slave_name);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+
+    g_child_reap_pid = -1;
+    g_child_reaped = 0;
+    g_child_reap_status = 0;
+    struct sigaction sa{};
+    struct sigaction old_sa{};
+    sa.sa_handler = sigchld_reap_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    ASSERT_EQ(::sigaction(SIGCHLD, &sa, &old_sa), 0);
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+
+    // ---- Freeze #1 ----
+    const pid_t pid1 = spawn_mock_bridge(slave_name, cfg.shm_mavlink_hb, 0);
+    ASSERT_GE(pid1, 0);
+    g_child_reap_pid = pid1;
+
+    uint64_t state_seq = 1U;
+    bool steady1 = false;
+    for (int i = 0; i < 60; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        gokay_safetyd_step(&ctx, t);
+        if (ctx.seen_hb_ever != 0U &&
+            ctx.known_mavlink_pid == static_cast<uint32_t>(pid1) &&
+            ctx.last_hb_seq >= 3U &&
+            ctx.interlock_state == GOKAY_INTERLOCK_ACTUATING) {
+            steady1 = true;
+            break;
+        }
+        ::usleep(5000);
+    }
+    ASSERT_TRUE(steady1);
+    const uint64_t hb_seq_before_restart = ctx.last_hb_seq;
+    ASSERT_GT(hb_seq_before_restart, 1U);
+
+    ASSERT_EQ(::kill(pid1, SIGSTOP), 0);
+    bool takeover1 = false;
+    double max_step_ms_1 = 0.0;
+    for (int i = 0; i < 70; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        const uint64_t step_start = gokay_safetyd_monotonic_now_ns();
+        gokay_safetyd_step(&ctx, t);
+        const double step_ms =
+            static_cast<double>(gokay_safetyd_monotonic_now_ns() - step_start) / 1e6;
+        if (step_ms > max_step_ms_1) {
+            max_step_ms_1 = step_ms;
+        }
+        if (ctx.uart_takeover_done != 0U) {
+            takeover1 = true;
+            break;
+        }
+        ::usleep(5000);
+    }
+    if (g_child_reaped == 0) {
+        ::kill(pid1, SIGKILL);
+        int tmp = 0;
+        ::waitpid(pid1, &tmp, 0);
+    }
+    ASSERT_TRUE(takeover1);
+    EXPECT_EQ(ctx.sigkill_count, 1U);
+    EXPECT_EQ(ctx.sigkill_sent, 1U);
+    EXPECT_EQ(ctx.sigkill_target_pid, static_cast<uint32_t>(pid1));
+    EXPECT_LT(max_step_ms_1, 5.0);
+
+    // Complete takeover #1 via LOITER HB so safetyd releases UART before bridge #2 starts
+    send_autopilot_hb(pty_master, 1U, 1U, 1U, GOKAY_MAV_TYPE_QUADROTOR,
+                      GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_LOITER);
+    {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        gokay_safetyd_step(&ctx, t);
+    }
+    ASSERT_EQ(ctx.uart_fd, -1);
+    ASSERT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+    // Unlink stale SHM object so bridge #2 creates a clean SHM starting at seq=1
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    // Let safetyd notice pid1 ESRCH and close old HB mapping if not already closed
+    {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        gokay_safetyd_step(&ctx, t);
+    }
+
+    // ---- Freeze #2 (same ctx, new bridge PID resetting seq to 1) ----
+    g_child_reaped = 0;
+    g_child_reap_pid = -1;
+    const pid_t pid2 = spawn_mock_bridge(slave_name, cfg.shm_mavlink_hb, 20);
+    ASSERT_GE(pid2, 0);
+    ASSERT_NE(pid2, pid1);
+    g_child_reap_pid = pid2;
+
+    bool steady2 = false;
+    bool saw_seq_reset = false;
+    for (int i = 0; i < 80; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        gokay_safetyd_step(&ctx, t);
+        if (ctx.known_mavlink_pid == static_cast<uint32_t>(pid2)) {
+            if (ctx.last_hb_seq == 1U && ctx.last_hb_seq < hb_seq_before_restart) {
+                saw_seq_reset = true;
+            }
+            if (ctx.interlock_state == GOKAY_INTERLOCK_ACTUATING) {
+                steady2 = true;
+                break;
+            }
+        }
+        ::usleep(5000);
+    }
+    ASSERT_TRUE(steady2);
+    ASSERT_TRUE(saw_seq_reset);
+    EXPECT_EQ(ctx.sigkill_sent, 0U);
+    EXPECT_EQ(ctx.sigkill_target_pid, 0U);
+    EXPECT_EQ(ctx.uart_takeover_done, 0U);
+    EXPECT_EQ(ctx.takeover_complete, 0U);
+    EXPECT_EQ(ctx.takeover_tx_attempts, 0U);
+    EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+    // Drain any old frames from takeover #1 before freeze #2
+    uint8_t drain[512];
+    while (::read(pty_master, drain, sizeof(drain)) > 0) {}
+
+    const uint32_t frames_before_2 = ctx.uart_frames_sent;
+    ASSERT_EQ(::kill(pid2, SIGSTOP), 0);
+    bool takeover2 = false;
+    double max_step_ms_2 = 0.0;
+    for (int i = 0; i < 70; ++i) {
+        const uint64_t t = gokay_safetyd_monotonic_now_ns();
+        ASSERT_TRUE(state_writer.publish(make_state(
+            state_seq++, t, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+        const uint64_t step_start = gokay_safetyd_monotonic_now_ns();
+        gokay_safetyd_step(&ctx, t);
+        const double step_ms =
+            static_cast<double>(gokay_safetyd_monotonic_now_ns() - step_start) / 1e6;
+        if (step_ms > max_step_ms_2) {
+            max_step_ms_2 = step_ms;
+        }
+        if (ctx.uart_takeover_done != 0U) {
+            takeover2 = true;
+            break;
+        }
+        ::usleep(5000);
+    }
+    if (g_child_reaped == 0) {
+        ::kill(pid2, SIGKILL);
+        int tmp = 0;
+        ::waitpid(pid2, &tmp, 0);
+    }
+    ::sigaction(SIGCHLD, &old_sa, nullptr);
+
+    ASSERT_TRUE(takeover2);
+    EXPECT_EQ(ctx.sigkill_count, 2U);
+    EXPECT_EQ(ctx.sigkill_sent, 1U);
+    EXPECT_EQ(ctx.sigkill_target_pid, static_cast<uint32_t>(pid2));
+    EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_SAFETYD);
+    EXPECT_GT(ctx.uart_frames_sent, frames_before_2);
+    EXPECT_LT(max_step_ms_2, 5.0);
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    ::close(pty_master);
+    state_writer.close(true);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+}
+
+TEST(SafetyDaemonTest, Issue30UartLockHeldDuringTakeoverAndReleasedOnCompletion) {
+    const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+    ASSERT_GE(pty_master, 0);
+    ASSERT_EQ(::grantpt(pty_master), 0);
+    ASSERT_EQ(::unlockpt(pty_master), 0);
+    char slave_name[128]{};
+    ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+    const std::string tag = unique_name("sd_i30");
+    gokay_safetyd_config_t cfg{};
+    fill_test_config(cfg, tag, "", slave_name);
+    unlink_shm_object(cfg.shm_safety_state);
+    unlink_shm_object(cfg.shm_mavlink_hb);
+    unlink_shm_object(cfg.shm_safety_status);
+    unlink_shm_object(cfg.shm_emg_override);
+
+    ShmTripleWriter<SafetyState> state_writer;
+    ASSERT_TRUE(state_writer.open(cfg.shm_safety_state, ChannelId::SafetyState));
+
+    gokay_safetyd_ctx_t ctx{};
+    ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+
+    ShmTripleReader<SafetyStatus> status_reader;
+    ASSERT_TRUE(status_reader.open(cfg.shm_safety_status, ChannelId::SafetyStatus));
+
+    uint64_t now_ns = 5'000'000'000ULL;
+    ctx.start_ns = now_ns;
+    // Past startup grace with no HB -> Case B takeover without needing a child PID
+    now_ns += cfg.startup_grace_ns + 5'000'000ULL;
+    ASSERT_TRUE(state_writer.publish(make_state(
+        1U, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+    gokay_safetyd_step(&ctx, now_ns);
+
+    ASSERT_EQ(ctx.uart_takeover_done, 1U);
+    ASSERT_GE(ctx.uart_fd, 0);
+    EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_SAFETYD);
+    EXPECT_EQ(ctx.takeover_complete, 0U);
+
+    SafetyStatus st{};
+    ASSERT_EQ(status_reader.read(st, 0ULL, now_ns), ShmReadStatus::Ok);
+    EXPECT_EQ(st.uart_owner_state, GOKAY_UART_OWNER_SAFETYD);
+
+    // While safetyd holds UART, a second opener MUST be blocked:
+    // open() fails with EBUSY (TIOCEXCL for non-root) or flock() fails with EWOULDBLOCK (root).
+    {
+        errno = 0;
+        const int fd2 = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        if (fd2 < 0) {
+            EXPECT_EQ(errno, EBUSY);
+        } else {
+            errno = 0;
+            const int lock_rc = ::flock(fd2, LOCK_EX | LOCK_NB);
+            EXPECT_EQ(lock_rc, -1);
+            EXPECT_EQ(errno, EWOULDBLOCK);
+            ::close(fd2);
+        }
+    }
+
+    // Complete takeover via autopilot LOITER heartbeat -> safetyd releases UART & publishes MAVLINK
+    send_autopilot_hb(pty_master, 1U, 1U, 1U, GOKAY_MAV_TYPE_QUADROTOR,
+                      GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_LOITER);
+    now_ns += 5'000'000ULL;
+    ASSERT_TRUE(state_writer.publish(make_state(
+        2U, now_ns, GOKAY_MODULE_MODE1, 1U, 1U, GOKAY_PAYLOAD_SAFETY_REQUIRED_MASK)));
+    gokay_safetyd_step(&ctx, now_ns);
+
+    EXPECT_EQ(ctx.takeover_loiter_confirmed, 1U);
+    EXPECT_EQ(ctx.takeover_complete, 1U);
+    EXPECT_EQ(ctx.uart_fd, -1);
+    EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+    ASSERT_EQ(status_reader.read(st, 0ULL, now_ns), ShmReadStatus::Ok);
+    EXPECT_EQ(st.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+    // Subsequent ticks MUST NOT re-open UART
+    for (int i = 0; i < 10; ++i) {
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.uart_fd, -1);
+        EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+    }
+
+    // Restarted bridge can now open and acquire exclusive flock cleanly
+    {
+        const int fd3 = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK);
+        ASSERT_GE(fd3, 0);
+        EXPECT_EQ(::flock(fd3, LOCK_EX | LOCK_NB), 0);
+        ::flock(fd3, LOCK_UN);
+        ::close(fd3);
+    }
+
+    gokay_safetyd_shutdown(&ctx, 1);
+    ::close(pty_master);
+    state_writer.close(true);
+}
+
+TEST(SafetyDaemonTest, Issue31BoundedLoiterTxConfirmationAndPilotOverride) {
+    // Subcase (a): With no autopilot HB, LOITER TX stops after takeover_max_tx_attempts (5)
+    {
+        const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        ASSERT_GE(pty_master, 0);
+        ASSERT_EQ(::grantpt(pty_master), 0);
+        ASSERT_EQ(::unlockpt(pty_master), 0);
+        char slave_name[128]{};
+        ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+        const std::string tag = unique_name("sd_i31a");
+        gokay_safetyd_config_t cfg{};
+        fill_test_config(cfg, tag, "", slave_name);
+        EXPECT_EQ(cfg.takeover_max_tx_attempts, GOKAY_SAFETYD_DEFAULT_MAX_TAKEOVER_TX);
+        EXPECT_EQ(cfg.uart_release_after_takeover, 1U);
+        unlink_shm_object(cfg.shm_safety_state);
+        unlink_shm_object(cfg.shm_mavlink_hb);
+        unlink_shm_object(cfg.shm_safety_status);
+        unlink_shm_object(cfg.shm_emg_override);
+
+        gokay_safetyd_ctx_t ctx{};
+        ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+        uint64_t now_ns = 6'000'000'000ULL;
+        ctx.start_ns = now_ns;
+        now_ns += cfg.startup_grace_ns + 5'000'000ULL;
+
+        for (int i = 0; i < 400; ++i) {
+            gokay_safetyd_step(&ctx, now_ns);
+            now_ns += 5'000'000ULL;
+        }
+        EXPECT_EQ(ctx.takeover_tx_attempts, 5U);
+        EXPECT_EQ(ctx.uart_frames_sent, 5U);
+        EXPECT_EQ(ctx.takeover_complete, 1U);
+        EXPECT_EQ(ctx.takeover_loiter_confirmed, 0U);
+        EXPECT_EQ(ctx.takeover_pilot_override, 0U);
+        EXPECT_EQ(ctx.uart_fd, -1);
+        EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+        {
+            const int fd_after_burst = ::open(slave_name, O_RDWR | O_NOCTTY | O_NONBLOCK);
+            ASSERT_GE(fd_after_burst, 0);
+            EXPECT_EQ(::flock(fd_after_burst, LOCK_EX | LOCK_NB), 0);
+            ::flock(fd_after_burst, LOCK_UN);
+            ::close(fd_after_burst);
+        }
+
+        gokay_mavlink_parser_t parser{};
+        gokay_mavlink_parser_init(&parser);
+        EXPECT_EQ(count_loiter_frames_on_fd(pty_master, parser), 5U);
+        EXPECT_EQ(parser.crc_errors, 0U);
+
+        gokay_safetyd_shutdown(&ctx, 1);
+        ::close(pty_master);
+    }
+
+    // Subcase (b): LOITER HB stops TX immediately; GCS HB is ignored
+    {
+        const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        ASSERT_GE(pty_master, 0);
+        ASSERT_EQ(::grantpt(pty_master), 0);
+        ASSERT_EQ(::unlockpt(pty_master), 0);
+        char slave_name[128]{};
+        ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+        const std::string tag = unique_name("sd_i31b");
+        gokay_safetyd_config_t cfg{};
+        fill_test_config(cfg, tag, "", slave_name);
+        unlink_shm_object(cfg.shm_safety_state);
+        unlink_shm_object(cfg.shm_mavlink_hb);
+        unlink_shm_object(cfg.shm_safety_status);
+        unlink_shm_object(cfg.shm_emg_override);
+
+        gokay_safetyd_ctx_t ctx{};
+        ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+        uint64_t now_ns = 7'000'000'000ULL;
+        ctx.start_ns = now_ns;
+        now_ns += cfg.startup_grace_ns + 5'000'000ULL;
+
+        gokay_safetyd_step(&ctx, now_ns);
+        ASSERT_EQ(ctx.uart_frames_sent, 1U);
+        ASSERT_EQ(ctx.takeover_complete, 0U);
+
+        // GCS HB must be ignored
+        send_autopilot_hb(pty_master, 1U, 1U, 1U, GOKAY_MAV_TYPE_GCS,
+                          GOKAY_MAV_AUTOPILOT_INVALID, GOKAY_COPTER_MODE_LOITER);
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.takeover_loiter_confirmed, 0U);
+        EXPECT_EQ(ctx.takeover_complete, 0U);
+
+        // Valid autopilot LOITER HB stops TX immediately and releases UART
+        send_autopilot_hb(pty_master, 1U, 1U, 2U, GOKAY_MAV_TYPE_QUADROTOR,
+                          GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_LOITER);
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.takeover_loiter_confirmed, 1U);
+        EXPECT_EQ(ctx.takeover_complete, 1U);
+        EXPECT_EQ(ctx.uart_fd, -1);
+        EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+        for (int i = 0; i < 120; ++i) {
+            now_ns += 5'000'000ULL;
+            gokay_safetyd_step(&ctx, now_ns);
+        }
+        EXPECT_EQ(ctx.uart_frames_sent, 1U);
+
+        gokay_safetyd_shutdown(&ctx, 1);
+        ::close(pty_master);
+    }
+
+    // Subcase (c): Pilot RC mode switch away from LOITER (LOITER -> RTL) latches override
+    {
+        const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        ASSERT_GE(pty_master, 0);
+        ASSERT_EQ(::grantpt(pty_master), 0);
+        ASSERT_EQ(::unlockpt(pty_master), 0);
+        char slave_name[128]{};
+        ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+        const std::string tag = unique_name("sd_i31c");
+        gokay_safetyd_config_t cfg{};
+        fill_test_config(cfg, tag, "", slave_name);
+        cfg.uart_release_after_takeover = 0U;
+        unlink_shm_object(cfg.shm_safety_state);
+        unlink_shm_object(cfg.shm_mavlink_hb);
+        unlink_shm_object(cfg.shm_safety_status);
+        unlink_shm_object(cfg.shm_emg_override);
+
+        gokay_safetyd_ctx_t ctx{};
+        ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+        uint64_t now_ns = 8'000'000'000ULL;
+        ctx.start_ns = now_ns;
+        now_ns += cfg.startup_grace_ns + 5'000'000ULL;
+
+        gokay_safetyd_step(&ctx, now_ns);
+        ASSERT_EQ(ctx.uart_frames_sent, 1U);
+
+        send_autopilot_hb(pty_master, 1U, 1U, 1U, GOKAY_MAV_TYPE_QUADROTOR,
+                          GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_LOITER);
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.takeover_loiter_confirmed, 1U);
+        EXPECT_EQ(ctx.takeover_complete, 1U);
+        EXPECT_EQ(ctx.takeover_pilot_override, 0U);
+
+        // Pilot switches RC to RTL
+        send_autopilot_hb(pty_master, 1U, 1U, 2U, GOKAY_MAV_TYPE_QUADROTOR,
+                          GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_RTL);
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.takeover_pilot_override, 1U);
+        EXPECT_EQ(ctx.takeover_complete, 1U);
+
+        for (int i = 0; i < 120; ++i) {
+            now_ns += 5'000'000ULL;
+            gokay_safetyd_step(&ctx, now_ns);
+        }
+        EXPECT_EQ(ctx.uart_frames_sent, 1U);
+
+        gokay_safetyd_shutdown(&ctx, 1);
+        ::close(pty_master);
+    }
+
+    // Subcase (c2): Pilot RC mode switch GUIDED -> LAND latches override and releases UART
+    {
+        const int pty_master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        ASSERT_GE(pty_master, 0);
+        ASSERT_EQ(::grantpt(pty_master), 0);
+        ASSERT_EQ(::unlockpt(pty_master), 0);
+        char slave_name[128]{};
+        ASSERT_EQ(::ptsname_r(pty_master, slave_name, sizeof(slave_name)), 0);
+
+        const std::string tag = unique_name("sd_i31c2");
+        gokay_safetyd_config_t cfg{};
+        fill_test_config(cfg, tag, "", slave_name);
+        unlink_shm_object(cfg.shm_safety_state);
+        unlink_shm_object(cfg.shm_mavlink_hb);
+        unlink_shm_object(cfg.shm_safety_status);
+        unlink_shm_object(cfg.shm_emg_override);
+
+        gokay_safetyd_ctx_t ctx{};
+        ASSERT_EQ(gokay_safetyd_init(&ctx, &cfg), 0);
+        uint64_t now_ns = 9'000'000'000ULL;
+        ctx.start_ns = now_ns;
+        now_ns += cfg.startup_grace_ns + 5'000'000ULL;
+
+        gokay_safetyd_step(&ctx, now_ns);
+        ASSERT_EQ(ctx.uart_frames_sent, 1U);
+
+        send_autopilot_hb(pty_master, 1U, 1U, 1U, GOKAY_MAV_TYPE_QUADROTOR,
+                          GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_GUIDED);
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.takeover_seen_autopilot_hb, 1U);
+        EXPECT_EQ(ctx.takeover_pilot_override, 0U);
+        EXPECT_EQ(ctx.takeover_complete, 0U);
+
+        send_autopilot_hb(pty_master, 1U, 1U, 2U, GOKAY_MAV_TYPE_QUADROTOR,
+                          GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_COPTER_MODE_LAND);
+        now_ns += 5'000'000ULL;
+        gokay_safetyd_step(&ctx, now_ns);
+        EXPECT_EQ(ctx.takeover_pilot_override, 1U);
+        EXPECT_EQ(ctx.takeover_complete, 1U);
+        EXPECT_EQ(ctx.uart_fd, -1);
+        EXPECT_EQ(ctx.uart_owner_state, GOKAY_UART_OWNER_MAVLINK);
+
+        for (int i = 0; i < 120; ++i) {
+            now_ns += 5'000'000ULL;
+            gokay_safetyd_step(&ctx, now_ns);
+        }
+        EXPECT_EQ(ctx.uart_frames_sent, 1U);
+
+        gokay_safetyd_shutdown(&ctx, 1);
+        ::close(pty_master);
+    }
+}
+
 }  // namespace
