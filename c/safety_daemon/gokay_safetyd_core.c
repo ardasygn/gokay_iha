@@ -922,14 +922,18 @@ static void handle_uart_case_b_takeover(gokay_safetyd_ctx_t* ctx, int hb_pid_dea
         ctx->takeover_tx_attempts < ctx->cfg.takeover_max_tx_attempts &&
         (ctx->uart_takeover_done == 0U || ctx->uart_tx_cooldown_ticks == 0U)) {
         uint8_t frame[GOKAY_MAV_MAX_FRAME_LEN];
-        const size_t flen = gokay_mavlink_encode_loiter_unlim(
+        const uint8_t confirmation =
+            (ctx->takeover_tx_attempts < 255U) ? (uint8_t)ctx->takeover_tx_attempts : 255U;
+        const size_t flen = gokay_mavlink_encode_do_set_mode(
             frame,
             sizeof(frame),
             254U, /* Companion safety daemon sysid */
             191U, /* MAV_COMP_ID_ONBOARD_COMPUTER2 */
             ctx->mav_tx_seq++,
             ctx->cfg.target_sysid,
-            ctx->cfg.target_compid);
+            ctx->cfg.target_compid,
+            confirmation,
+            GOKAY_COPTER_MODE_LOITER);
         if (flen > 0U) {
             ctx->takeover_tx_attempts++;
             ctx->uart_tx_cooldown_ticks = 40U; /* 200 ms re-transmit interval */

@@ -17,6 +17,7 @@ struct SafetyEnvelopeConfig {
     double max_radius_m{config::kGeofenceMaxRadiusM};              // 120.0 m
     double max_alt_agl_m{config::kGeofenceMaxAltAglM};            // 45.0 m
     double max_tilt_deg{config::kSupervisorMaxTiltDeg};           // 35.0 deg
+    double crash_tilt_deg{70.0};                                  // >= 70 deg while armed -> permanent latch
     double max_horiz_speed_mps{config::kSupervisorMaxHorizSpeedMps};     // 6.0 m/s
     double degraded_horiz_speed_mps{config::kSupervisorDegradedSpeedMps};// 1.2 m/s
     double max_climb_speed_mps{config::kSupervisorMaxClimbSpeedMps};     // 2.5 m/s
@@ -43,6 +44,10 @@ inline constexpr uint32_t kClimbClamp = 1U << 12U;
 inline constexpr uint32_t kDescentClamp = 1U << 13U;
 inline constexpr uint32_t kYawClamp = 1U << 14U;
 inline constexpr uint32_t kSensorLossFailsafe = 1U << 15U;
+inline constexpr uint32_t kPropulsionLoss = 1U << 16U;
+inline constexpr uint32_t kHealthEmergencyHold = 1U << 17U;
+inline constexpr uint32_t kEmergencyHoldActive = 1U << 18U;
+inline constexpr uint32_t kCrashTiltLatch = 1U << 19U;
 }  // namespace supervisor_reason
 
 struct DecisionAuditRecord {

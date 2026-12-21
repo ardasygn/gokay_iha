@@ -381,6 +381,10 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
     const bool is_armed =
         (cached_motors_.has_value() && cached_motors_->armed != 0U) || mission_inputs_.is_armed;
 
+    const bool safetyd_tripped =
+        (!safetyd_link_ok) ||
+        (cached_safety_status_.has_value() && cached_safety_status_->watchdog_tripped != 0U);
+
     std::optional<SensorHealthSnapshot> health_opt;
     bool geofence_ok = false;
     if (bundle.has_value()) {
@@ -394,14 +398,23 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
         health_opt = sensor_health_.evaluate(
             *bundle, fault_monitor_.gps_spoof_active(), cam_verified);
 
+        const bool propulsion_loss =
+            (health_opt->reason_flags & health_reason::kPropulsionLoss) != 0U;
+        const bool battery_critical =
+            (fault_monitor_.battery_state() == BatteryHealthState::Critical);
+
         MissionInputs fsm_in = mission_inputs_;
         fsm_in.is_armed = is_armed;
-        fsm_in.watchdog_ok =
-            safetyd_link_ok &&
-            (!cached_safety_status_.has_value() || cached_safety_status_->watchdog_tripped == 0U);
+        fsm_in.watchdog_ok = !safetyd_tripped;
+        fsm_in.safetyd_watchdog_tripped = safetyd_tripped;
+        fsm_in.propulsion_fault_active = propulsion_loss;
+        fsm_in.mavlink_ok = mavlink_link_ok;
+        fsm_in.battery_critical = battery_critical;
         fsm_in.sensors_healthy =
-            health_opt->mode != DegradationMode::EmergencyHold &&
-            health_opt->mode != DegradationMode::RtlRequired;
+            (health_opt->mode != DegradationMode::EmergencyHold) &&
+            (health_opt->mode != DegradationMode::RtlRequired) &&
+            (!fault_monitor_.gps_fault_active() || fault_monitor_.vision_fallback_active()) &&
+            !fault_monitor_.lidar_fault_active();
         const double dist_home = std::hypot(
             bundle->centroid_ned_m.x - mission_inputs_.home_n_m,
             bundle->centroid_ned_m.y - mission_inputs_.home_e_m);
@@ -413,11 +426,12 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
 
         (void)mission_fsm_.evaluate_bundle(*bundle, fsm_in);
     } else {
-        // Mandatory sensors missing/stale -> immediate SENSOR_LOSS_FAILSAFE
+        // Mandatory sensors missing/stale -> immediate SENSOR_LOSS_FAILSAFE (transient unless safetyd tripped)
         ++consecutive_sensor_loss_ticks_;
         sensor_loss_failsafe_active_ = true;
         geofence_ok = false;
         last_geofence_ok_ = false;
+        mission_fsm_.reset_emergency_recovery_window();
     }
 
     arbiter_.set_mission_phase(mission_fsm_.current_phase());
@@ -449,7 +463,10 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
 
     if (final_cmd.mission_phase == static_cast<uint8_t>(MissionPhase::EmergencyHold) &&
         mission_fsm_.current_phase() != MissionPhase::EmergencyHold) {
-        (void)mission_fsm_.transition_to(MissionPhase::EmergencyHold, now_ns);
+        const EmergencyHoldCause fallback_cause =
+            safetyd_tripped ? EmergencyHoldCause::PermanentSafetyDaemon
+                            : EmergencyHoldCause::TransientFault;
+        (void)mission_fsm_.enter_emergency_hold(fallback_cause, now_ns);
     }
 
     if (flight_cmd_writer_.is_open()) {
@@ -466,6 +483,9 @@ FlightCoreStepResult FlightCore::step(uint64_t now_ns) {
     last_result_.mavlink_link_ok = mavlink_link_ok;
     last_result_.battery_ok = battery_telemetry_ok();
     last_result_.battery_stale = battery_stale_;
+    last_result_.emergency_latched = mission_fsm_.emergency_latched();
+    last_result_.emergency_cause = mission_fsm_.emergency_cause();
+    last_result_.emergency_recovery_samples = mission_fsm_.emergency_recovery_samples();
     last_result_.phase = mission_fsm_.current_phase();
     last_result_.degradation_mode =
         sensor_loss_failsafe_active_

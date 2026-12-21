@@ -29,6 +29,8 @@ PhaseTransitionRule MissionStateMachine::rule_for(MissionPhase phase) noexcept {
         case MissionPhase::PrecisionLanding:
             return {MissionPhase::PrecisionLanding, 30000ULL * kMs, MissionPhase::EmergencyHold, MissionPhase::EmergencyHold};
         case MissionPhase::EmergencyHold:
+            // Never exits on a blind timeout; exits strictly via debounced health recovery
+            // in evaluate_bundle() when !emergency_latched_.
             return {MissionPhase::EmergencyHold, 0ULL, MissionPhase::EmergencyHold, MissionPhase::EmergencyHold};
         case MissionPhase::Completed:
             return {MissionPhase::Completed, 0ULL, MissionPhase::EmergencyHold, MissionPhase::EmergencyHold};
@@ -43,15 +45,77 @@ MissionStateMachine::MissionStateMachine(ModuleProfileManager& profile_manager,
     : profile_manager_(profile_manager),
       cfg_(cfg),
       current_phase_(initial_phase),
-      phase_entered_ns_(init_ts_ns) {}
+      pre_emergency_phase_(initial_phase == MissionPhase::EmergencyHold ? MissionPhase::Idle : initial_phase),
+      phase_entered_ns_(init_ts_ns),
+      emergency_cause_(initial_phase == MissionPhase::EmergencyHold ? EmergencyHoldCause::TransientFault
+                                                                    : EmergencyHoldCause::None) {}
+
+void MissionStateMachine::reset_emergency_recovery_window() noexcept {
+    has_emergency_recovery_start_ = false;
+    emergency_recovery_start_ns_ = 0ULL;
+    emergency_recovery_samples_ = 0U;
+}
+
+bool MissionStateMachine::enter_emergency_hold(EmergencyHoldCause cause,
+                                               uint64_t now_ns) noexcept {
+    const EmergencyHoldCause effective_cause =
+        (cause == EmergencyHoldCause::None) ? EmergencyHoldCause::TransientFault : cause;
+    const bool is_perm = is_permanent_emergency_cause(effective_cause);
+
+    // Any fault entry or active re-trigger invalidates an in-progress recovery debounce window.
+    reset_emergency_recovery_window();
+
+    if (current_phase_ == MissionPhase::EmergencyHold) {
+        if (is_perm) {
+            emergency_latched_ = true;
+            emergency_cause_ = effective_cause;
+        } else if (emergency_cause_ == EmergencyHoldCause::None) {
+            emergency_cause_ = effective_cause;
+        }
+        return false;
+    }
+
+    pre_emergency_phase_ = current_phase_;
+    emergency_cause_ = effective_cause;
+    if (is_perm) {
+        emergency_latched_ = true;
+    }
+    current_phase_ = MissionPhase::EmergencyHold;
+    phase_entered_ns_ = now_ns;
+    has_act_cmd_ts_ = false;
+    act_cmd_started_ns_ = 0ULL;
+    ++transition_count_;
+    return true;
+}
+
+bool MissionStateMachine::reset_emergency_latch(bool is_armed) noexcept {
+    if (is_armed) {
+        return false;
+    }
+    emergency_latched_ = false;
+    emergency_cause_ = EmergencyHoldCause::None;
+    reset_emergency_recovery_window();
+    return true;
+}
 
 bool MissionStateMachine::transition_to(MissionPhase new_phase, uint64_t now_ns) noexcept {
+    if (new_phase == MissionPhase::EmergencyHold) {
+        return enter_emergency_hold(EmergencyHoldCause::TransientFault, now_ns);
+    }
+    // Permanent EmergencyHold latch cannot be exited until explicitly disarmed & reset.
+    if (current_phase_ == MissionPhase::EmergencyHold && emergency_latched_) {
+        return false;
+    }
     MissionPhase target = new_phase;
     if ((execution_lockout_ || execution_confirmed_) && target == kPayloadExecutePhase) {
         target = MissionPhase::Rtl;
     }
     if (target == current_phase_) {
         return false;
+    }
+    if (current_phase_ == MissionPhase::EmergencyHold) {
+        emergency_cause_ = EmergencyHoldCause::None;
+        reset_emergency_recovery_window();
     }
     current_phase_ = target;
     phase_entered_ns_ = now_ns;
@@ -255,7 +319,56 @@ MissionPhase MissionStateMachine::evaluate_bundle(const SyncedSensorBundle& bund
             return current_phase_;
         }
 
-        case MissionPhase::EmergencyHold:
+        case MissionPhase::EmergencyHold: {
+            // Permanent critical faults observed while in EmergencyHold upgrade to a hard latch.
+            if (inputs.safetyd_watchdog_tripped) {
+                (void)enter_emergency_hold(EmergencyHoldCause::PermanentSafetyDaemon, ts_ns);
+                return current_phase_;
+            }
+            if (inputs.propulsion_fault_active) {
+                (void)enter_emergency_hold(EmergencyHoldCause::PermanentPropulsion, ts_ns);
+                return current_phase_;
+            }
+            if (emergency_latched_) {
+                reset_emergency_recovery_window();
+                return current_phase_;
+            }
+
+            const bool healthy_for_recovery =
+                inputs.watchdog_ok &&
+                inputs.sensors_healthy &&
+                inputs.geofence_ok &&
+                inputs.mavlink_ok &&
+                !inputs.battery_critical;
+
+            if (!healthy_for_recovery) {
+                reset_emergency_recovery_window();
+                return current_phase_;
+            }
+
+            if (!has_emergency_recovery_start_ || ts_ns < emergency_recovery_start_ns_) {
+                has_emergency_recovery_start_ = true;
+                emergency_recovery_start_ns_ = ts_ns;
+                emergency_recovery_samples_ = 1U;
+            } else {
+                ++emergency_recovery_samples_;
+            }
+
+            const uint64_t healthy_elapsed_ns =
+                (ts_ns >= emergency_recovery_start_ns_)
+                    ? (ts_ns - emergency_recovery_start_ns_)
+                    : 0ULL;
+            const uint32_t min_samples = std::max<uint32_t>(1U, cfg_.emergency_recovery_min_samples);
+
+            if (emergency_recovery_samples_ >= min_samples &&
+                healthy_elapsed_ns >= cfg_.emergency_recovery_duration_ns) {
+                const MissionPhase resume_target = safe_resume_phase_for(pre_emergency_phase_);
+                ++emergency_recovery_count_;
+                (void)transition_to(resume_target, ts_ns);
+            }
+            return current_phase_;
+        }
+
         case MissionPhase::Completed:
             return current_phase_;
     }

@@ -61,6 +61,9 @@ struct FlightCoreStepResult {
     bool mavlink_link_ok{false};
     bool battery_ok{false};
     bool battery_stale{false};
+    bool emergency_latched{false};
+    EmergencyHoldCause emergency_cause{EmergencyHoldCause::None};
+    uint32_t emergency_recovery_samples{0U};
     MissionPhase phase{MissionPhase::Idle};
     DegradationMode degradation_mode{DegradationMode::Nominal};
     FlightCommand final_cmd{};

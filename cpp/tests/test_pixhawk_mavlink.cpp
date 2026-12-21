@@ -177,7 +177,7 @@ TEST(PixhawkMavlinkTest, UdpSitlLoopbackTelemetryTimesyncAndModeTransitions) {
     EXPECT_EQ(rtt.sample_count, 5U);
     EXPECT_LT(rtt.p95_ms, 15.0);
 
-    // 3. Mode transition SET_MODE (LOITER) + safe ARM without magic 21196
+    // 3. Mode transition DO_SET_MODE (LOITER) + safe ARM without magic 21196
     ASSERT_TRUE(bridge.send_set_mode(GOKAY_COPTER_MODE_LOITER));
     ASSERT_TRUE(bridge.send_arm(true)); /* force_magic defaults to false */
     ::usleep(2000);
@@ -194,15 +194,15 @@ TEST(PixhawkMavlinkTest, UdpSitlLoopbackTelemetryTimesyncAndModeTransitions) {
         for (ssize_t k = 0; k < rn; ++k) {
             gokay_mavlink_msg_t m{};
             if (gokay_mavlink_parse_byte(&ap_parser, rx_buf[k], &m) != 0) {
-                if (m.msgid == GOKAY_MAVLINK_MSG_ID_SET_MODE) {
-                    got_set_mode = true;
-                } else if (m.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
-                    const uint16_t cmd = static_cast<uint16_t>(m.payload[28]) |
-                                         (static_cast<uint16_t>(m.payload[29]) << 8U);
-                    if (cmd == GOKAY_MAV_CMD_ARM_DISARM) {
-                        float p2 = 0.0f;
-                        std::memcpy(&p2, m.payload + 4, sizeof(p2));
-                        EXPECT_FLOAT_EQ(p2, 0.0f); /* MUST NOT pass 21196 by default */
+                if (m.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
+                    gokay_mav_command_long_t cl{};
+                    ASSERT_EQ(gokay_mavlink_decode_command_long(&m, &cl), 1);
+                    if (cl.command == GOKAY_MAV_CMD_DO_SET_MODE) {
+                        EXPECT_FLOAT_EQ(cl.param1, static_cast<float>(GOKAY_MAV_MODE_FLAG_CUSTOM));
+                        EXPECT_FLOAT_EQ(cl.param2, static_cast<float>(GOKAY_COPTER_MODE_LOITER));
+                        got_set_mode = true;
+                    } else if (cl.command == GOKAY_MAV_CMD_ARM_DISARM) {
+                        EXPECT_FLOAT_EQ(cl.param2, 0.0f); /* MUST NOT pass 21196 by default */
                         got_safe_arm = true;
                     }
                 }
@@ -321,7 +321,7 @@ TEST(PixhawkMavlinkTest, SelfFailsafeAfter200msAndChangeOnlyActuatorAndOverrideP
     EXPECT_TRUE(bridge.self_failsafe_active());
     EXPECT_EQ(bridge.last_actuator_pwm(), 1100U);
 
-    // Confirm UDP peer received velocity=0 + DO_SET_SERVO(1100) + NAV_LOITER_UNLIM
+    // Confirm UDP peer received velocity=0 + DO_SET_SERVO(1100) + DO_SET_MODE(LOITER)
     gokay_mavlink_parser_t ap_parser{};
     gokay_mavlink_parser_init(&ap_parser);
     bool got_zero_vel = false;
@@ -344,9 +344,12 @@ TEST(PixhawkMavlinkTest, SelfFailsafeAfter200msAndChangeOnlyActuatorAndOverrideP
                         got_zero_vel = true;
                     }
                 } else if (m.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
-                    const uint16_t cmd = static_cast<uint16_t>(m.payload[28]) |
-                                         (static_cast<uint16_t>(m.payload[29]) << 8U);
-                    if (cmd == GOKAY_MAV_CMD_NAV_LOITER_UNLIM) {
+                    gokay_mav_command_long_t cl{};
+                    ASSERT_EQ(gokay_mavlink_decode_command_long(&m, &cl), 1);
+                    EXPECT_NE(cl.command, GOKAY_MAV_CMD_NAV_LOITER_UNLIM);
+                    if (cl.command == GOKAY_MAV_CMD_DO_SET_MODE &&
+                        cl.param1 == static_cast<float>(GOKAY_MAV_MODE_FLAG_CUSTOM) &&
+                        cl.param2 == static_cast<float>(GOKAY_COPTER_MODE_LOITER)) {
                         got_loiter = true;
                     }
                 }
@@ -743,6 +746,468 @@ TEST(PixhawkMavlinkTest, SafetydUartOwnershipGuardPreventsDualWriterAndAllowsCle
     status_writer.close(true);
     unlink_shm_object(status_shm);
     ::close(pty_master);
+}
+
+TEST(PixhawkMavlinkTest, Issue22VelocityYawRateTypemaskClearsForceSetBitOnWire) {
+    // Bit breakdown: ignore pos (0x0007) | ignore accel (0x01C0) | ignore yaw (0x0400) = 0x05C7
+    // Bit 9 (FORCE_SET = 0x0200) MUST be 0.
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE, 0x05C7U);
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE & 0x0200U, 0U);
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE & 0x0007U, 0x0007U);
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE & 0x0038U, 0U);
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE & 0x01C0U, 0x01C0U);
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE & 0x0400U, 0x0400U);
+    EXPECT_EQ(GOKAY_MAV_TYPEMASK_VEL_YAWRATE & 0x0800U, 0U);
+
+    const int ap_fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    ASSERT_GE(ap_fd, 0);
+    sockaddr_in ap_addr{};
+    ap_addr.sin_family = AF_INET;
+    ap_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ap_addr.sin_port = 0;
+    ASSERT_EQ(::bind(ap_fd, reinterpret_cast<const sockaddr*>(&ap_addr), sizeof(ap_addr)), 0);
+    socklen_t alen = sizeof(ap_addr);
+    ASSERT_EQ(::getsockname(ap_fd, reinterpret_cast<sockaddr*>(&ap_addr), &alen), 0);
+
+    PixhawkMavlinkBridge bridge;
+    ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", ntohs(ap_addr.sin_port)));
+    ASSERT_TRUE(bridge.send_velocity_body_ned(4321U, 1.5f, -0.75f, 0.25f, 15.0f));
+    ::usleep(1000);
+
+    gokay_mavlink_parser_t parser{};
+    gokay_mavlink_parser_init(&parser);
+    uint8_t rx_buf[256]{};
+    const ssize_t rn = ::recv(ap_fd, rx_buf, sizeof(rx_buf), 0);
+    ASSERT_GT(rn, 0);
+
+    bool got_target = false;
+    for (ssize_t i = 0; i < rn; ++i) {
+        gokay_mavlink_msg_t m{};
+        if (gokay_mavlink_parse_byte(&parser, rx_buf[i], &m) != 0 &&
+            m.msgid == GOKAY_MAVLINK_MSG_ID_SET_POSITION_TARGET_LOCAL_NED) {
+            uint8_t payload[53]{};
+            std::memcpy(payload, m.payload, std::min<std::size_t>(m.payload_len, sizeof(payload)));
+            const uint16_t wire_mask = static_cast<uint16_t>(payload[48]) |
+                                       (static_cast<uint16_t>(payload[49]) << 8U);
+            EXPECT_EQ(wire_mask, 0x05C7U);
+            EXPECT_EQ(wire_mask & 0x0200U, 0U);
+            EXPECT_EQ(payload[52], GOKAY_MAV_FRAME_BODY_NED);
+
+            float vx = 0.0f;
+            float vy = 0.0f;
+            float vz = 0.0f;
+            std::memcpy(&vx, payload + 16, sizeof(vx));
+            std::memcpy(&vy, payload + 20, sizeof(vy));
+            std::memcpy(&vz, payload + 24, sizeof(vz));
+            EXPECT_FLOAT_EQ(vx, 1.5f);
+            EXPECT_FLOAT_EQ(vy, -0.75f);
+            EXPECT_FLOAT_EQ(vz, 0.25f);
+            got_target = true;
+        }
+    }
+    EXPECT_EQ(parser.crc_errors, 0U);
+    EXPECT_TRUE(got_target);
+
+    ::close(ap_fd);
+    bridge.close(false);
+}
+
+TEST(PixhawkMavlinkTest, Issue32EmergencyLoiterDoSetModeRetryAckHeartbeatAndRejection) {
+    auto drain_command_longs = [](int ap_fd,
+                                  gokay_mavlink_parser_t& parser) -> std::vector<gokay_mav_command_long_t> {
+        std::vector<gokay_mav_command_long_t> cmds;
+        uint8_t rx[512];
+        for (int pkt = 0; pkt < 64; ++pkt) {
+            const ssize_t rn = ::recv(ap_fd, rx, sizeof(rx), 0);
+            if (rn <= 0) {
+                break;
+            }
+            for (ssize_t k = 0; k < rn; ++k) {
+                gokay_mavlink_msg_t m{};
+                if (gokay_mavlink_parse_byte(&parser, rx[k], &m) != 0 &&
+                    m.msgid == GOKAY_MAVLINK_MSG_ID_COMMAND_LONG) {
+                    gokay_mav_command_long_t cl{};
+                    if (gokay_mavlink_decode_command_long(&m, &cl) != 0) {
+                        cmds.push_back(cl);
+                    }
+                }
+            }
+        }
+        return cmds;
+    };
+
+    auto filter_do_set_mode = [](const std::vector<gokay_mav_command_long_t>& cmds) {
+        std::vector<gokay_mav_command_long_t> out;
+        for (const auto& c : cmds) {
+            EXPECT_NE(c.command, GOKAY_MAV_CMD_NAV_LOITER_UNLIM);
+            if (c.command == GOKAY_MAV_CMD_DO_SET_MODE) {
+                out.push_back(c);
+            }
+        }
+        return out;
+    };
+
+    auto make_ap_socket = [](uint16_t& out_port) -> int {
+        const int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        EXPECT_GE(fd, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        EXPECT_EQ(::bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
+        socklen_t len = sizeof(addr);
+        EXPECT_EQ(::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len), 0);
+        out_port = ntohs(addr.sin_port);
+        return fd;
+    };
+
+    auto send_ap_frame = [](int ap_fd, uint16_t bridge_port, const uint8_t* data, std::size_t n) {
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        dst.sin_port = htons(bridge_port);
+        ASSERT_EQ(::sendto(ap_fd, data, n, 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)),
+                  static_cast<ssize_t>(n));
+    };
+
+    // Subcase 1 & 2: Emergency override sends DO_SET_MODE(p1=1,p2=5), retries every 200ms up to 5 attempts with confirmation 0..4, then stops.
+    {
+        const std::string tag = unique_shm("mav_i32_retry");
+        const auto shm_cfg = make_bridge_shm_cfg(tag);
+        cleanup_bridge_shm(shm_cfg);
+
+        uint16_t ap_port = 0U;
+        const int ap_fd = make_ap_socket(ap_port);
+        ASSERT_GE(ap_fd, 0);
+
+        ShmRingWriter<FlightCommand> cmd_w;
+        ASSERT_TRUE(cmd_w.open(shm_cfg.shm_final_cmd, ChannelId::FinalFlightCmd, 16U));
+        ShmRingWriter<EmergencyOverride> ov_w;
+        ASSERT_TRUE(ov_w.open(shm_cfg.shm_emg_override, ChannelId::EmergencyOverride, 8U));
+
+        PixhawkMavlinkBridge bridge;
+        ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", ap_port));
+        ASSERT_TRUE(bridge.open_shm(shm_cfg, false));
+
+        uint64_t t_ns = 20'000'000'000ULL;
+        EmergencyOverride ov{};
+        ov.seq = 1U;
+        ov.timestamp_ns = t_ns;
+        ov.override_active = 1U;
+        ov.target_mav_mode = GOKAY_COPTER_MODE_LOITER;
+        ov.payload_lock_cmd = 1U;
+        ASSERT_TRUE(ov_w.push(ov));
+
+        bridge.step(t_ns);
+        EXPECT_TRUE(bridge.emergency_override_active());
+        EXPECT_TRUE(bridge.emergency_loiter_pending());
+        EXPECT_FALSE(bridge.emergency_loiter_acked());
+        EXPECT_FALSE(bridge.emergency_loiter_confirmed());
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 1U);
+
+        // 100 ms and 199 ms later -> NO premature retry
+        bridge.step(t_ns + 100'000'000ULL);
+        bridge.step(t_ns + 199'000'000ULL);
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 1U);
+
+        // Retries at +200ms, +400ms, +600ms, +800ms -> attempts 2..5, then stops
+        for (int i = 1; i <= 8; ++i) {
+            bridge.step(t_ns + static_cast<uint64_t>(i) * 200'000'000ULL);
+        }
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 5U);
+        EXPECT_FALSE(bridge.emergency_loiter_pending());
+        EXPECT_FALSE(bridge.emergency_loiter_acked());
+        EXPECT_FALSE(bridge.emergency_loiter_confirmed());
+
+        gokay_mavlink_parser_t parser{};
+        gokay_mavlink_parser_init(&parser);
+        const auto mode_cmds = filter_do_set_mode(drain_command_longs(ap_fd, parser));
+        EXPECT_EQ(parser.crc_errors, 0U);
+        ASSERT_EQ(mode_cmds.size(), 5U);
+        for (std::size_t i = 0; i < mode_cmds.size(); ++i) {
+            EXPECT_FLOAT_EQ(mode_cmds[i].param1, static_cast<float>(GOKAY_MAV_MODE_FLAG_CUSTOM));
+            EXPECT_FLOAT_EQ(mode_cmds[i].param2, static_cast<float>(GOKAY_COPTER_MODE_LOITER));
+            EXPECT_EQ(mode_cmds[i].confirmation, static_cast<uint8_t>(i));
+        }
+
+        ::close(ap_fd);
+        bridge.close(true);
+        cmd_w.close(true);
+        ov_w.close(true);
+        cleanup_bridge_shm(shm_cfg);
+    }
+
+    // Subcase 3: COMMAND_ACK(DO_SET_MODE, ACCEPTED=0) after attempt 1 stops retries immediately
+    {
+        const std::string tag = unique_shm("mav_i32_ack");
+        const auto shm_cfg = make_bridge_shm_cfg(tag);
+        cleanup_bridge_shm(shm_cfg);
+
+        uint16_t ap_port = 0U;
+        const int ap_fd = make_ap_socket(ap_port);
+        ASSERT_GE(ap_fd, 0);
+
+        ShmRingWriter<FlightCommand> cmd_w;
+        ASSERT_TRUE(cmd_w.open(shm_cfg.shm_final_cmd, ChannelId::FinalFlightCmd, 16U));
+        ShmRingWriter<EmergencyOverride> ov_w;
+        ASSERT_TRUE(ov_w.open(shm_cfg.shm_emg_override, ChannelId::EmergencyOverride, 8U));
+
+        PixhawkMavlinkBridge bridge;
+        ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", ap_port));
+        ASSERT_TRUE(bridge.open_shm(shm_cfg, false));
+
+        uint64_t t_ns = 30'000'000'000ULL;
+        // Trigger self-failsafe via 200 ms command dropout
+        FlightCommand c{};
+        c.seq = 1U;
+        c.timestamp_ns = t_ns;
+        c.vx_mps = 1.0f;
+        c.mission_phase = GOKAY_PHASE_CRUISE_TO_TARGET;
+        ASSERT_TRUE(cmd_w.push(c));
+        bridge.step(t_ns);
+        ASSERT_FALSE(bridge.self_failsafe_active());
+
+        t_ns += 250'000'000ULL;
+        bridge.step(t_ns);
+        EXPECT_TRUE(bridge.self_failsafe_active());
+        EXPECT_TRUE(bridge.emergency_loiter_pending());
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 1U);
+
+        // Autopilot sends COMMAND_ACK(DO_SET_MODE, ACCEPTED=0)
+        uint8_t ack_frame[GOKAY_MAV_MAX_FRAME_LEN];
+        gokay_mav_command_ack_t ack{};
+        ack.command = GOKAY_MAV_CMD_DO_SET_MODE;
+        ack.result = GOKAY_MAV_RESULT_ACCEPTED;
+        const std::size_t flen = gokay_mavlink_encode_command_ack(
+            ack_frame, sizeof(ack_frame), 1U, 1U, 1U, &ack);
+        ASSERT_GT(flen, 0U);
+        send_ap_frame(ap_fd, bridge.local_udp_port(), ack_frame, flen);
+        ASSERT_EQ(bridge.poll_telemetry(t_ns + 20'000'000ULL), 1U);
+
+        EXPECT_TRUE(bridge.last_command_ack().valid);
+        EXPECT_EQ(bridge.last_command_ack().command, GOKAY_MAV_CMD_DO_SET_MODE);
+        EXPECT_EQ(bridge.last_command_ack().result, GOKAY_MAV_RESULT_ACCEPTED);
+        EXPECT_EQ(bridge.last_command_ack().ack_count, 1ULL);
+        EXPECT_TRUE(bridge.emergency_loiter_acked());
+        EXPECT_FALSE(bridge.emergency_loiter_pending());
+
+        // Advance 1000 ms across 5 steps -> MUST NOT retry
+        for (int i = 1; i <= 5; ++i) {
+            bridge.step(t_ns + static_cast<uint64_t>(i) * 200'000'000ULL);
+        }
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 1U);
+
+        gokay_mavlink_parser_t parser{};
+        gokay_mavlink_parser_init(&parser);
+        const auto mode_cmds = filter_do_set_mode(drain_command_longs(ap_fd, parser));
+        ASSERT_EQ(mode_cmds.size(), 1U);
+        EXPECT_FLOAT_EQ(mode_cmds[0].param1, 1.0f);
+        EXPECT_FLOAT_EQ(mode_cmds[0].param2, 5.0f);
+        EXPECT_EQ(mode_cmds[0].confirmation, 0U);
+
+        ::close(ap_fd);
+        bridge.close(true);
+        cmd_w.close(true);
+        ov_w.close(true);
+        cleanup_bridge_shm(shm_cfg);
+    }
+
+    // Subcase 4: Autopilot HEARTBEAT(custom_mode=LOITER) confirms & stops retries (GCS HB ignored)
+    {
+        const std::string tag = unique_shm("mav_i32_hb");
+        const auto shm_cfg = make_bridge_shm_cfg(tag);
+        cleanup_bridge_shm(shm_cfg);
+
+        uint16_t ap_port = 0U;
+        const int ap_fd = make_ap_socket(ap_port);
+        ASSERT_GE(ap_fd, 0);
+
+        ShmRingWriter<EmergencyOverride> ov_w;
+        ASSERT_TRUE(ov_w.open(shm_cfg.shm_emg_override, ChannelId::EmergencyOverride, 8U));
+
+        PixhawkMavlinkBridge bridge;
+        ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", ap_port));
+        ASSERT_TRUE(bridge.open_shm(shm_cfg, false));
+
+        uint64_t t_ns = 40'000'000'000ULL;
+        EmergencyOverride ov{};
+        ov.seq = 1U;
+        ov.timestamp_ns = t_ns;
+        ov.override_active = 1U;
+        ov.target_mav_mode = GOKAY_COPTER_MODE_LOITER;
+        ov.payload_lock_cmd = 1U;
+        ASSERT_TRUE(ov_w.push(ov));
+        bridge.step(t_ns);
+        ASSERT_EQ(bridge.emergency_loiter_attempts(), 1U);
+        ASSERT_TRUE(bridge.emergency_loiter_pending());
+
+        // GCS HB claiming LOITER MUST be ignored
+        uint8_t hb_frame[GOKAY_MAV_MAX_FRAME_LEN];
+        std::size_t flen = gokay_mavlink_encode_heartbeat(
+            hb_frame, sizeof(hb_frame), 255U, 190U, 1U, GOKAY_MAV_TYPE_GCS,
+            GOKAY_MAV_AUTOPILOT_INVALID, 0U, GOKAY_COPTER_MODE_LOITER, GOKAY_MAV_STATE_ACTIVE);
+        send_ap_frame(ap_fd, bridge.local_udp_port(), hb_frame, flen);
+        ASSERT_EQ(bridge.poll_telemetry(t_ns + 10'000'000ULL), 1U);
+        EXPECT_FALSE(bridge.emergency_loiter_confirmed());
+        EXPECT_TRUE(bridge.emergency_loiter_pending());
+
+        // Autopilot HB confirming custom_mode == LOITER stops retries immediately
+        flen = gokay_mavlink_encode_heartbeat(
+            hb_frame, sizeof(hb_frame), 1U, 1U, 2U, GOKAY_MAV_TYPE_QUADROTOR,
+            GOKAY_MAV_AUTOPILOT_ARDUPILOT, GOKAY_MAV_MODE_FLAG_CUSTOM | GOKAY_MAV_MODE_FLAG_ARMED,
+            GOKAY_COPTER_MODE_LOITER, GOKAY_MAV_STATE_ACTIVE);
+        send_ap_frame(ap_fd, bridge.local_udp_port(), hb_frame, flen);
+        ASSERT_EQ(bridge.poll_telemetry(t_ns + 20'000'000ULL), 1U);
+        EXPECT_TRUE(bridge.emergency_loiter_confirmed());
+        EXPECT_FALSE(bridge.emergency_loiter_pending());
+        EXPECT_EQ(bridge.autopilot_custom_mode(), GOKAY_COPTER_MODE_LOITER);
+
+        for (int i = 1; i <= 5; ++i) {
+            bridge.step(t_ns + static_cast<uint64_t>(i) * 200'000'000ULL);
+        }
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 1U);
+
+        gokay_mavlink_parser_t parser{};
+        gokay_mavlink_parser_init(&parser);
+        const auto mode_cmds = filter_do_set_mode(drain_command_longs(ap_fd, parser));
+        ASSERT_EQ(mode_cmds.size(), 1U);
+
+        ::close(ap_fd);
+        bridge.close(true);
+        ov_w.close(true);
+        cleanup_bridge_shm(shm_cfg);
+    }
+
+    // Subcase 5: Rejected COMMAND_ACK(result!=0) is tracked, does NOT falsely mark confirmed, and allows retry
+    {
+        const std::string tag = unique_shm("mav_i32_rej");
+        const auto shm_cfg = make_bridge_shm_cfg(tag);
+        cleanup_bridge_shm(shm_cfg);
+
+        uint16_t ap_port = 0U;
+        const int ap_fd = make_ap_socket(ap_port);
+        ASSERT_GE(ap_fd, 0);
+
+        ShmRingWriter<EmergencyOverride> ov_w;
+        ASSERT_TRUE(ov_w.open(shm_cfg.shm_emg_override, ChannelId::EmergencyOverride, 8U));
+
+        PixhawkMavlinkBridge bridge;
+        ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", ap_port));
+        ASSERT_TRUE(bridge.open_shm(shm_cfg, false));
+
+        uint64_t t_ns = 50'000'000'000ULL;
+        EmergencyOverride ov{};
+        ov.seq = 1U;
+        ov.timestamp_ns = t_ns;
+        ov.override_active = 1U;
+        ov.target_mav_mode = GOKAY_COPTER_MODE_LOITER;
+        ov.payload_lock_cmd = 1U;
+        ASSERT_TRUE(ov_w.push(ov));
+        bridge.step(t_ns);
+        ASSERT_EQ(bridge.emergency_loiter_attempts(), 1U);
+
+        uint8_t ack_frame[GOKAY_MAV_MAX_FRAME_LEN];
+        gokay_mav_command_ack_t rej{};
+        rej.command = GOKAY_MAV_CMD_DO_SET_MODE;
+        rej.result = GOKAY_MAV_RESULT_DENIED;
+        std::size_t flen = gokay_mavlink_encode_command_ack(
+            ack_frame, sizeof(ack_frame), 1U, 1U, 1U, &rej);
+        send_ap_frame(ap_fd, bridge.local_udp_port(), ack_frame, flen);
+        ASSERT_EQ(bridge.poll_telemetry(t_ns + 50'000'000ULL), 1U);
+
+        EXPECT_TRUE(bridge.last_command_ack().valid);
+        EXPECT_EQ(bridge.last_command_ack().command, GOKAY_MAV_CMD_DO_SET_MODE);
+        EXPECT_EQ(bridge.last_command_ack().result, GOKAY_MAV_RESULT_DENIED);
+        EXPECT_EQ(bridge.last_command_ack().ack_count, 1ULL);
+        EXPECT_TRUE(bridge.emergency_loiter_rejected());
+        EXPECT_EQ(bridge.emergency_loiter_last_ack_result(), GOKAY_MAV_RESULT_DENIED);
+        EXPECT_FALSE(bridge.emergency_loiter_acked());
+        EXPECT_FALSE(bridge.emergency_loiter_confirmed());
+        EXPECT_TRUE(bridge.emergency_loiter_pending());
+
+        // At +200 ms, bridge retries (attempt 2, confirmation 1)
+        bridge.step(t_ns + 200'000'000ULL);
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 2U);
+
+        // Subsequent ACCEPTED ACK clears rejected and stops further retries
+        gokay_mav_command_ack_t ok{};
+        ok.command = GOKAY_MAV_CMD_DO_SET_MODE;
+        ok.result = GOKAY_MAV_RESULT_ACCEPTED;
+        flen = gokay_mavlink_encode_command_ack(ack_frame, sizeof(ack_frame), 1U, 1U, 2U, &ok);
+        send_ap_frame(ap_fd, bridge.local_udp_port(), ack_frame, flen);
+        ASSERT_EQ(bridge.poll_telemetry(t_ns + 220'000'000ULL), 1U);
+        EXPECT_EQ(bridge.last_command_ack().ack_count, 2ULL);
+        EXPECT_TRUE(bridge.emergency_loiter_acked());
+        EXPECT_FALSE(bridge.emergency_loiter_rejected());
+        EXPECT_FALSE(bridge.emergency_loiter_pending());
+
+        bridge.step(t_ns + 600'000'000ULL);
+        EXPECT_EQ(bridge.emergency_loiter_attempts(), 2U);
+
+        // Also verify general command retry + ACK for send_arm & send_land (without SHM interference)
+        ::close(ap_fd);
+        bridge.close(true);
+        ov_w.close(true);
+        cleanup_bridge_shm(shm_cfg);
+    }
+
+    // Subcase 6: General command ACK + bounded retry for send_arm and send_land
+    {
+        uint16_t ap_port = 0U;
+        const int ap_fd = make_ap_socket(ap_port);
+        ASSERT_GE(ap_fd, 0);
+
+        PixhawkMavlinkBridge bridge;
+        ASSERT_TRUE(bridge.open_udp("127.0.0.1", 0U, "127.0.0.1", ap_port));
+
+        uint64_t t_ns = 60'000'000'000ULL;
+        ASSERT_TRUE(bridge.send_arm(true, false, t_ns));
+        EXPECT_TRUE(bridge.pending_command_status().active);
+        EXPECT_EQ(bridge.pending_command_status().command, GOKAY_MAV_CMD_ARM_DISARM);
+        EXPECT_EQ(bridge.pending_command_status().attempts, 1U);
+
+        bridge.step(t_ns + 200'000'000ULL);
+        EXPECT_EQ(bridge.pending_command_status().attempts, 2U);
+
+        uint8_t ack_frame[GOKAY_MAV_MAX_FRAME_LEN];
+        gokay_mav_command_ack_t ack{};
+        ack.command = GOKAY_MAV_CMD_ARM_DISARM;
+        ack.result = GOKAY_MAV_RESULT_ACCEPTED;
+        const std::size_t flen = gokay_mavlink_encode_command_ack(
+            ack_frame, sizeof(ack_frame), 1U, 1U, 1U, &ack);
+        send_ap_frame(ap_fd, bridge.local_udp_port(), ack_frame, flen);
+        ASSERT_EQ(bridge.poll_telemetry(t_ns + 220'000'000ULL), 1U);
+        EXPECT_TRUE(bridge.pending_command_status().acked);
+        EXPECT_FALSE(bridge.pending_command_status().active);
+
+        ASSERT_TRUE(bridge.send_land(t_ns + 300'000'000ULL));
+        EXPECT_TRUE(bridge.pending_command_status().active);
+        EXPECT_EQ(bridge.pending_command_status().command, GOKAY_MAV_CMD_NAV_LAND);
+        for (int i = 1; i <= 6; ++i) {
+            bridge.step(t_ns + 300'000'000ULL + static_cast<uint64_t>(i) * 200'000'000ULL);
+        }
+        EXPECT_EQ(bridge.pending_command_status().attempts, 5U);
+        EXPECT_FALSE(bridge.pending_command_status().active);
+
+        gokay_mavlink_parser_t parser{};
+        gokay_mavlink_parser_init(&parser);
+        const auto cmds = drain_command_longs(ap_fd, parser);
+        EXPECT_EQ(parser.crc_errors, 0U);
+        std::size_t arm_count = 0U;
+        std::size_t land_count = 0U;
+        for (const auto& cl : cmds) {
+            if (cl.command == GOKAY_MAV_CMD_ARM_DISARM) {
+                ++arm_count;
+            } else if (cl.command == GOKAY_MAV_CMD_NAV_LAND) {
+                ++land_count;
+            }
+        }
+        EXPECT_EQ(arm_count, 2U);
+        EXPECT_EQ(land_count, 5U);
+
+        ::close(ap_fd);
+        bridge.close(false);
+    }
 }
 
 }  // namespace
